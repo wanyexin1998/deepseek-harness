@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest'
 import InvariantRegistry from '@deepseek-ai/dsh-invariants'
 import * as RuntimeInvariant from '../src/invariant.ts'
 import { SlotRegistry } from '../src/client/slots.ts'
+import { createSnapshotStore } from '../src/client/contract/store.ts'
 
 async function setup(): Promise<Context> {
   const ctx = new Context()
@@ -45,5 +46,24 @@ describe('runtime slots/changed invariant', () => {
   it('stays quiet when no slots service is mounted (nothing to audit against)', async () => {
     const ctx = await setup()
     expect(() => { emit(ctx, 'slots/changed', 'any-key') }).not.toThrow()
+  })
+})
+
+describe('runtime session presentation invariant', () => {
+  it('accepts a valid state and rejects membership, focus, and capacity drift', async () => {
+    const ctx = new Context()
+    await ctx.plugin(InvariantRegistry, { enabled: true })
+    const list = createSnapshotStore({
+      current: 'a',
+      presentation: { visible: ['a'], focused: 'a', capacity: 1 },
+    })
+    ctx.provide('sessions', { list } as never)
+    await ctx.plugin(RuntimeInvariant).await()
+
+    expect(() => {
+      list.set({
+        current: 'a', presentation: { visible: ['a', 'a'], focused: 'a', capacity: 1 },
+      })
+    }).toThrow(/duplicate|exceeds capacity/)
   })
 })

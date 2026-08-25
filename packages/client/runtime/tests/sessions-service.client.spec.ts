@@ -161,15 +161,16 @@ describe('scope tree', () => {
     expect(b.svc.scope(sid('s1'))).toBe(scoped)
   })
 
-  it('cancels a deferred teardown when the id reappears in the list', async () => {
+  it('cancels deferred removal when the id reappears, then retires it on presentation replacement', async () => {
     const b = bench()
     await feedList(b, [{ id: 's1' }])
     const scoped = b.svc.scope(sid('s1'))
     b.svc.open(sid('s1'))
     await feedList(b, []) // removed while staged → deferred
     await feedList(b, [{ id: 's1' }, { id: 's2' }]) // reappears (current resurfaces, stage unchanged)
-    b.svc.open(sid('s2')) // stage moves; sweep must NOT tear down the re-listed s1
     expect(b.svc.scope(sid('s1'))).toBe(scoped)
+    b.svc.open(sid('s2'))
+    expect(b.svc.scope(sid('s1')) === scoped).toBe(false)
   })
 })
 
@@ -233,7 +234,105 @@ describe('current selection (migrated from ui-layout, arbitrated into the list s
   })
 })
 
+describe('session presentation', () => {
+  it('opens two event windows, focuses without reordering, and closes only the selected pane', async () => {
+    const b = bench()
+    await feedList(b, [{ id: 'a' }, { id: 'b' }])
+    const release = b.svc.presentation.requestCapacity(2)
+    const historyCalls = () => b.api.calls
+      .filter(call => call.method === 'session.history')
+      .map(call => (call.payload as { sessionId: string }).sessionId)
+
+    b.svc.presentation.open(sid('a'))
+    b.svc.presentation.open(sid('b'), { disposition: 'beside' })
+    expect(b.svc.presentation.state.getSnapshot()).toEqual({
+      visible: ['a', 'b'], focused: 'b', capacity: 2,
+    })
+    expect(historyCalls()).toEqual(['a', 'b'])
+
+    const aScope = b.svc.scope(sid('a'))
+    b.svc.presentation.focus(sid('a'))
+    expect(b.svc.presentation.state.getSnapshot()).toMatchObject({ visible: ['a', 'b'], focused: 'a' })
+    expect(b.svc.list.getSnapshot().current).toBe('a')
+    expect(historyCalls()).toEqual(['a', 'b'])
+
+    b.svc.presentation.close(sid('a'))
+    expect(b.svc.presentation.state.getSnapshot()).toMatchObject({ visible: ['b'], focused: 'b' })
+    expect(aScope !== undefined).toBe(true)
+    expect(b.svc.scope(sid('a')) === aScope).toBe(false)
+    release()
+  })
+
+  it('arbitrates capacity max-wins and collapses overflow when the last dual-pane request leaves', async () => {
+    const b = bench()
+    await feedList(b, [{ id: 'a' }, { id: 'b' }])
+    const releaseTwo = b.svc.presentation.requestCapacity(2)
+    const releaseOne = b.svc.presentation.requestCapacity(1)
+    b.svc.presentation.open(sid('a'))
+    b.svc.presentation.open(sid('b'), { disposition: 'beside' })
+
+    releaseOne()
+    expect(b.svc.presentation.state.getSnapshot().capacity).toBe(2)
+    releaseTwo()
+    expect(b.svc.presentation.state.getSnapshot()).toEqual({
+      visible: ['b'], focused: 'b', capacity: 1,
+    })
+    releaseTwo()
+  })
+
+  it('retires the displaced scope when ordinary navigation replaces the focused pane', async () => {
+    const b = bench()
+    await feedList(b, [{ id: 'a' }, { id: 'b' }])
+    b.svc.presentation.open(sid('a'))
+    const aScope = b.svc.scope(sid('a'))
+
+    b.svc.presentation.open(sid('b'))
+
+    expect(b.svc.presentation.state.getSnapshot()).toMatchObject({ visible: ['b'], focused: 'b' })
+    expect(b.svc.scope(sid('a')) === aScope).toBe(false)
+  })
+
+  it('rolls back a failed unknown-session open without publishing presentation state', async () => {
+    const b = bench()
+    await feedList(b, [{ id: 'a' }])
+    const before = b.svc.presentation.state.getSnapshot()
+
+    expect(() => { b.svc.presentation.open(sid('ghost')) }).toThrow(/unknown session ghost/)
+    expect(b.svc.presentation.state.getSnapshot()).toBe(before)
+  })
+})
+
 describe('cell (render-layer session kit)', () => {
+  it('publishes identity-stable per-session bundles for both visible panes', async () => {
+    const b = bench()
+    await feedList(b, [{ id: 'a' }, { id: 'b' }])
+    b.svc.presentation.requestCapacity(2)
+    b.svc.presentation.open(sid('a'))
+    b.svc.presentation.open(sid('b'), { disposition: 'beside' })
+
+    const a = b.svc.provideInfoOf(sid('a'))
+    const bInfo = b.svc.provideInfoOf(sid('b'))
+    expect(a?.getSnapshot().sessionId).toBe('a')
+    expect(bInfo?.getSnapshot().sessionId).toBe('b')
+    expect(b.svc.provideInfoOf(sid('a'))).toBe(a)
+
+    const aNotified = vi.fn()
+    const bNotified = vi.fn()
+    a?.subscribe(() => { throw new Error('broken pane subscriber') })
+    a?.subscribe(aNotified)
+    bInfo?.subscribe(bNotified)
+    const dispose = b.svc.provide({
+      props: ['marker'],
+      resolve: binding => ({ props: { marker: binding.sessionId } }),
+    })
+
+    expect(a?.getSnapshot().props['marker']).toBe('a')
+    expect(bInfo?.getSnapshot().props['marker']).toBe('b')
+    expect(aNotified).toHaveBeenCalledTimes(1)
+    expect(bNotified).toHaveBeenCalledTimes(1)
+    dispose()
+  })
+
   it('resolves an identity-stable {sessionId, session} cell through the current projection', async () => {
     const b = bench()
     await feedList(b, [{ id: 's1' }])

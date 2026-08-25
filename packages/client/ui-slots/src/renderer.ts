@@ -171,6 +171,12 @@ export interface SlotRendererHost {
      * undefined while no current session resolves.
      */
     provideInfo: HostObservable<SessionMaybeProvideInfo>
+    /**
+     * Per-session provide projection used by explicit SessionProvider panes.
+     * @param id - session id requested by the layout.
+     * @returns identity-stable source, or undefined while the id is not addressable.
+     */
+    provideInfoOf(id: string): HostObservable<SessionMaybeProvideInfo> | undefined
   }
   /** Workspace-side standard-kit sources. */
   workspaces: {

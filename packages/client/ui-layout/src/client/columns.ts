@@ -37,6 +37,25 @@ export const DETAILS_MIN = 300
 export const DETAILS_MAX = 520
 /** Details width before any user drag. */
 export const DETAILS_DEFAULT = 360
+/** Split-ratio drag clamp floor. */
+export const SPLIT_RATIO_MIN = 0.30
+/** Split-ratio drag clamp ceiling. */
+export const SPLIT_RATIO_MAX = 0.70
+/** Equal-pane initial ratio. */
+export const SPLIT_RATIO_DEFAULT = 0.5
+/** Minimum usable width for one conversation pane. */
+export const SPLIT_MIN_PANE = 380
+/** Center width below which only the focused pane is presented. */
+export const SPLIT_MIN_CENTER = SPLIT_MIN_PANE * 2
+
+/**
+ * Clamp a split ratio into the supported layout range.
+ * @param ratio - requested focused-pane width fraction.
+ * @returns clamped ratio.
+ */
+export function clampRatio(ratio: number): number {
+  return Math.min(SPLIT_RATIO_MAX, Math.max(SPLIT_RATIO_MIN, ratio))
+}
 
 /**
  * Clamp a panel width into its contract range.

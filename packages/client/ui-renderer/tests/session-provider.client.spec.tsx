@@ -34,6 +34,7 @@ function makeHost(bodies: { root: (rp: (key: string, owner: object) => React.Rea
   const provide = observable<SessionMaybeProvideInfo>(absentInfo)
   let currentId: string | undefined
   const infos = new Map<string, SessionProvideInfo>()
+  const perId = new Map<string, ReturnType<typeof observable<SessionMaybeProvideInfo>>>()
   const sessionEntries: StoredEntry[] = []
   const rootEntry: StoredEntry = {
     component: (props: { renderSlot: (key: string, owner: object) => React.ReactNode }) =>
@@ -55,6 +56,7 @@ function makeHost(bodies: { root: (rp: (key: string, owner: object) => React.Rea
     sessions: {
       list: observable<unknown>({ ids: [] }),
       provideInfo: provide,
+      provideInfoOf: id => perId.get(id),
     },
     workspaces: { list: observable<unknown>({ items: [] }) },
   }
@@ -76,12 +78,14 @@ function makeHost(bodies: { root: (rp: (key: string, owner: object) => React.Rea
         props: {},
       }
       infos.set(id, info)
+      perId.set(id, observable<SessionMaybeProvideInfo>(info))
       if (currentId === id) provide.set(info)
       return info
     },
     /** Swap one session's bundle in place (roster-change stand-in); republish when current. */
     replaceSession: (info: SessionProvideInfo) => {
       infos.set(info.sessionId, info)
+      perId.get(info.sessionId)?.set(info)
       if (currentId === info.sessionId) provide.set(info)
     },
     registerSession: (entry: StoredEntry) => { sessionEntries.push(entry) },
@@ -89,6 +93,24 @@ function makeHost(bodies: { root: (rp: (key: string, owner: object) => React.Rea
 }
 
 describe('SessionProvider', () => {
+  it('renders two explicit session bindings independently of current selection', () => {
+    const h = makeHost({
+      root: () => (
+        <>
+          <SessionProvider sessionId="s1">{id => <span>{id}</span>}</SessionProvider>
+          <SessionProvider sessionId="s2">{id => <span>{id}</span>}</SessionProvider>
+        </>
+      ),
+    })
+    h.addSession('s1')
+    h.addSession('s2')
+    const view = render(<>{createSlotRenderer().renderRoot(h.host, {})}</>)
+
+    expect(view.container.textContent).toBe('s1s2')
+    act(() => { h.current.set('s2') })
+    expect(view.container.textContent).toBe('s1s2')
+  })
+
   it('renders empty without a current session, switches to the body on select, falls back on an unresolvable id', () => {
     const h = makeHost({
       root: () => (

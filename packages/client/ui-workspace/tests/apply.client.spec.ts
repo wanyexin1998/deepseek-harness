@@ -30,7 +30,9 @@ async function bench() {
   ctx.provide('workspaces', {
     create, startSession, rename, insertSessionBefore,
   } as never)
-  ctx.provide('sessions', { open, clear, search, searchResultLimit: 20, binding, fork } as never)
+  ctx.provide('sessions', {
+    presentation: { open }, clear, search, searchResultLimit: 20, binding, fork,
+  } as never)
   ctx.provide('connection', {
     hostDescription: { getSnapshot: () => undefined, subscribe: () => () => {} },
   } as never)
@@ -89,7 +91,9 @@ describe('ui-workspace apply', () => {
     browser.startSession()
     expect(b.startSession).toHaveBeenLastCalledWith(undefined)
     browser.open('session' as never)
-    expect(b.open).toHaveBeenCalledWith('session')
+    expect(b.open).toHaveBeenCalledWith('session', undefined)
+    browser.open('session' as never, 'beside')
+    expect(b.open).toHaveBeenLastCalledWith('session', { disposition: 'beside' })
     const signal = new AbortController().signal
     await expect(browser.searchSessions('match', signal)).resolves.toEqual({
       items: [{ sessionId: 'session', snippet: 'match' }],

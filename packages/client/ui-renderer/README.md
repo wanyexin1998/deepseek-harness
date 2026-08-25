@@ -6,6 +6,8 @@ The browser Cordis plugin that owns the React rendering layer. [`dsh-client-web`
 
 The client entry also owns the React implementation of slot outlets, session providers, and observable-to-uSES binding. Business plugins pass bare observable sources through typed slot `hooks`; the renderer binds them at the outlet. The plugin activates after `slots`, `sessions`, and `layout`, projects the selected session title, and performs the sole context-level `renderSlot('root')` call. React, React DOM, Cordis, ui-slots, and ui-primitives retain one browser identity through the web shell's static module table; this package arrives as a dynamic client bundle.
 
+`SessionProvider` follows the focused Session when `sessionId` is omitted. An explicit `sessionId` binds `ctx.sessions.provideInfoOf(id)` instead, so a layout can render the same session-scoped slot tree once per visible Session. Each provider keys its subtree by SessionId; focus changes leave explicitly bound trees mounted, while an unknown id renders the declared empty branch without changing Hook order.
+
 ## Model Experience
 
 None, as the UI renderer only assembles browser UI and contributes no model-visible input.

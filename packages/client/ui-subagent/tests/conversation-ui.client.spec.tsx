@@ -63,6 +63,7 @@ function props(
     subagentsByParent: value === undefined ? nested : { [PARENT]: value, ...nested },
     jobsBySession: {},
     currentAddress: undefined,
+    presentation: { visible: [PARENT], focused: PARENT, capacity: 1 },
   } satisfies SessionListState
   function useSessions<T>(select: (snapshot: SessionListState) => T): T {
     return select(state)

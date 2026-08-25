@@ -138,6 +138,8 @@ export interface SessionProviderProps {
   empty?: (() => ReactNode) | undefined
   /** Session body; remounted per session via key={sessionId}. */
   children: (sessionId: string) => ReactNode
+  /** Explicit session binding; omission preserves the focused-session behavior. */
+  sessionId?: string | undefined
 }
 
 /**
@@ -147,13 +149,16 @@ export interface SessionProviderProps {
  * string ids; `PropsRuntime` applies the branded type at the component
  * boundary.
  */
-export function SessionProvider({ empty, children }: SessionProviderProps) {
+export function SessionProvider({ empty, children, sessionId }: SessionProviderProps) {
   const host = useHost()
-  const info = observableHook(host.sessions.provideInfo)(s => s)
-  const id = info.sessionId
+  const source = sessionId === undefined
+    ? host.sessions.provideInfo
+    : host.sessions.provideInfoOf(sessionId)
+  const info = maybeObservableHook(source)(snapshot => snapshot)
+  const id = info?.sessionId
   if (id === undefined) return <>{empty?.() ?? null}</>
   return (
-    <BindingContext.Provider value={info} key={id}>
+    <BindingContext.Provider value={info ?? null} key={id}>
       {children(id)}
     </BindingContext.Provider>
   )

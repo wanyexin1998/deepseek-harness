@@ -26,6 +26,36 @@ export const inject = ['invariants']
  * event fired without (or ahead of) its mutation.
  */
 const install: InvariantInstaller = (ctx, fail) => {
+  ctx.inject(['sessions'], (sessionCtx) => {
+    const sessions = (sessionCtx as unknown as {
+      sessions: {
+        list: {
+          getSnapshot(): {
+            current?: string
+            presentation: { visible: readonly string[]; focused?: string; capacity: number }
+          }
+          subscribe(listener: () => void): () => void
+        }
+      }
+    }).sessions
+    const audit = (): void => {
+      const { current, presentation } = sessions.list.getSnapshot()
+      const unique = new Set(presentation.visible)
+      if (unique.size !== presentation.visible.length) fail('sessions.presentation.visible contains duplicate Session ids')
+      if (presentation.visible.length > presentation.capacity) fail('sessions.presentation.visible exceeds capacity')
+      if ((presentation.visible.length === 0) !== (presentation.focused === undefined)) {
+        fail('sessions.presentation focus and visible emptiness disagree')
+      }
+      if (presentation.focused !== undefined && !unique.has(presentation.focused)) {
+        fail('sessions.presentation.focused is not visible')
+      }
+      if (current !== undefined && current !== presentation.focused) {
+        fail('sessions.current differs from sessions.presentation.focused')
+      }
+    }
+    audit()
+    sessionCtx.effect(() => sessions.list.subscribe(audit), 'client-runtime invariant: session presentation')
+  })
   ctx.on('internal/dispatch', (_mode, eventName, args) => {
     if (eventName !== 'slots/changed') return
     const key: unknown = args[0]

@@ -20,19 +20,27 @@ import { createLayoutStore } from '@deepseek-ai/dsh-client-ui-layout/src/client/
 import type {
   SessionId, SessionListState, WorkspaceListState,
 } from '@deepseek-ai/dsh-client-runtime/client'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
 
 // Session selection controls for the SessionProvider and useSessions stubs.
 const selectedSession = { current: 's-test' as SessionId | undefined }
 const selectedSessionBlank = { current: false }
 const baselinesReady = { current: true }
+const presented = {
+  visible: ['s-test'] as SessionId[],
+  focused: 's-test' as SessionId | undefined,
+  capacity: 1 as 1 | 2,
+}
 
 // Render-prop contract stub fed through the standard seat prop (the renderer
 // injects the real one in production): session mode runs children(id), empty
 // mode runs the empty branch — the frame must work against exactly this
 // shape. Typed as the seat's own component type so the branded sessionId
 // parameter stays contract-checked.
-const SessionProviderStub: AppFrameProps['SessionProvider'] = ({ children, empty }) =>
-  selectedSession.current === undefined ? <>{empty?.() ?? null}</> : <>{children(selectedSession.current)}</>
+const SessionProviderStub: AppFrameProps['SessionProvider'] = ({ children, empty, sessionId }) => {
+  const resolved = sessionId ?? selectedSession.current
+  return resolved === undefined ? <>{empty?.() ?? null}</> : <>{children(resolved)}</>
+}
 
 
 /** Observer stub: captures the callback so tests can fire resizes manually. */
@@ -55,24 +63,30 @@ function hookOf<T>(inst: { subscribe: (fn: () => void) => () => void; getSnapsho
 function mountFrame() {
   window.innerWidth = frameWidth // first-render viewport source before the observer fires
   const instance = createLayoutStore().create()
+  const ratio = createSnapshotStore(0.5)
+  const presentationActions = { focus: vi.fn(), close: vi.fn() }
   const slotCalls: { key: string; props: unknown }[] = []
   const renderSlot = ((key: string, owner: object) => {
     slotCalls.push({ key, props: owner })
     if (key === 'sidebar') return <div data-testid="sidebar-content" />
     if (key === 'conversation') return <div data-testid="center-content" />
     if (key === 'details') return <div data-testid="details-content" />
+    if (key === 'session.pane.right' || key === 'session.pane.bottom') return null
     if (key === 'conversation.empty') return <div data-testid="empty-content" />
     return <div data-testid="other-content" />
   }) as AppFrameProps['renderSlot']
   const useSessions = ((sel: (s: SessionListState) => unknown) => {
     const current = selectedSession.current
     const sessionState = {
-      ids: current === undefined ? [] : [current],
-      byId: current === undefined
-        ? {}
-        : { [current]: { id: current, displayTitle: 'Test', running: false, blank: selectedSessionBlank.current, updatedAt: 1 } },
+      ids: [...new Set([...(current === undefined ? [] : [current]), ...presented.visible])],
+      byId: Object.fromEntries([...new Set([...(current === undefined ? [] : [current]), ...presented.visible])]
+        .map(id => [id, { id, displayTitle: `Test ${id}`, running: false, blank: selectedSessionBlank.current, updatedAt: 1 }])),
       current,
       phase: 'ready',
+      subagentsByParent: {},
+      jobsBySession: {},
+      currentAddress: undefined,
+      presentation: { ...presented },
     } as SessionListState
     return sel(sessionState)
   }) as never
@@ -88,11 +102,15 @@ function mountFrame() {
       useSessions={useSessions}
       useWorkspaces={((sel: (s: WorkspaceListState) => unknown) => sel(workspaceState)) as never}
       SessionProvider={SessionProviderStub}
+      presentationActions={presentationActions}
+      splitRatio={{ set: (value) => { ratio.set(value) } }}
+      useSplitRatio={hookOf(ratio)}
+      t={key => key}
     />
   )
   const utils = render(element())
   const frame = utils.container.firstElementChild as HTMLElement
-  return { instance, frame, slotCalls, rerenderFrame: () => { utils.rerender(element()) }, ...utils }
+  return { instance, frame, slotCalls, presentationActions, rerenderFrame: () => { utils.rerender(element()) }, ...utils }
 }
 
 function tracks(frame: HTMLElement): number[] {
@@ -113,6 +131,9 @@ function drag(handle: Element, fromX: number, toX: number): void {
 beforeEach(() => {
   frameWidth = 1920
   selectedSession.current = 's-test' as SessionId
+  presented.visible = ['s-test'] as SessionId[]
+  presented.focused = 's-test' as SessionId
+  presented.capacity = 1
   selectedSessionBlank.current = false
   baselinesReady.current = true
   vi.useFakeTimers()
@@ -137,6 +158,37 @@ afterEach(() => {
 })
 
 describe('AppFrame', () => {
+  it('renders stable visible-pane order and routes pane focus and close actions', () => {
+    selectedSession.current = 's1' as SessionId
+    presented.visible = ['s1', 's2'].map(value => value as SessionId)
+    presented.focused = 's1' as SessionId
+    presented.capacity = 2
+    const { container, presentationActions } = mountFrame()
+    const panes = [...container.querySelectorAll<HTMLElement>('[data-session-pane]')]
+
+    expect(panes.map(pane => pane.dataset.sessionPane)).toEqual(['s1', 's2'])
+    expect(panes[0]?.dataset.focused).toBe('true')
+    panes[1]?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    expect(presentationActions.focus).toHaveBeenCalledWith('s2')
+    panes[1]?.querySelector<HTMLButtonElement>('button[aria-label^="pane.close"]')?.click()
+    expect(presentationActions.close).toHaveBeenCalledWith('s2')
+  })
+
+  it('renders independent empty right and bottom hosts for every split Pane', () => {
+    selectedSession.current = 's1' as SessionId
+    presented.visible = ['s1', 's2'].map(value => value as SessionId)
+    presented.focused = 's2' as SessionId
+    presented.capacity = 2
+    const { container, slotCalls } = mountFrame()
+
+    expect(container.querySelectorAll('[data-session-pane-right]')).toHaveLength(2)
+    expect(container.querySelectorAll('[data-session-pane-bottom]')).toHaveLength(2)
+    expect(slotCalls.filter(call => call.key === 'session.pane.right').map(call => call.props))
+      .toEqual([{ focused: false }, { focused: true }])
+    expect(slotCalls.filter(call => call.key === 'session.pane.bottom').map(call => call.props))
+      .toEqual([{ focused: false }, { focused: true }])
+  })
+
   it('renders three tracks from store state', () => {
     const { frame } = mountFrame()
     expect(tracks(frame)).toEqual([280, 0])

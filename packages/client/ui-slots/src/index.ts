@@ -315,6 +315,8 @@ export interface SessionAreaProps {
   empty?: (() => ReactNode) | undefined
   /** Session body; the framework remounts it per session (key=sessionId). */
   children: (sessionId: SessionIdOf) => ReactNode
+  /** Explicit session binding; omission follows the focused session. */
+  sessionId?: SessionIdOf | undefined
 }
 
 /**
