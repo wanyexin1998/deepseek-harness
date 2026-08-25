@@ -105,6 +105,7 @@ function fakeSessions() {
   return {
     list: { getSnapshot: () => state, subscribe: () => () => undefined },
     currentProvideInfo: { getSnapshot: () => absentInfo, subscribe: () => () => undefined },
+    provideInfoOf: () => undefined,
   }
 }
 

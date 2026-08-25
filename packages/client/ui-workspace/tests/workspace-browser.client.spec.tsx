@@ -33,6 +33,7 @@ const sessionState = (items: readonly SessionSummary[], overrides: Partial<Sessi
   subagentsByParent: {}, jobsBySession: {},
   currentAddress: undefined,
   ...overrides,
+  presentation: overrides.presentation ?? { visible: [], focused: undefined, capacity: 1 },
 })
 const workspace = (id: string, sessionIds: string[], title = id): WorkspaceView => ({
   workspaceId: wid(id), path: `/projects/${id}`, title,

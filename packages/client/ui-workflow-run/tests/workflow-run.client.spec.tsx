@@ -276,6 +276,7 @@ const listState = (overrides: Partial<SessionListState> = {}): SessionListState 
   jobsBySession: {},
   currentAddress: undefined,
   ...overrides,
+  presentation: overrides.presentation ?? { visible: [PARENT_ID], focused: PARENT_ID, capacity: 1 },
 })
 
 function panelProps(data: WorkflowRunChatData, sessions = listState(), openSession = vi.fn()): WorkflowRunPanelProps {

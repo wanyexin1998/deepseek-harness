@@ -6,6 +6,8 @@
 
 client entry 还持有 slot outlet、会话 provider 以及 observable 到 uSES 绑定的 React 实现。业务插件通过带类型的 slot `hooks` 传递裸 observable source；渲染器在 outlet 处完成绑定。插件在 `slots`、`sessions` 和 `layout` 就绪后激活，投影当前会话标题，并执行全程序唯一一次上下文级 `renderSlot('root')` 调用。React、React DOM、Cordis、ui-slots 和 ui-primitives 通过 web 外壳的静态模块表保持同一浏览器身份；本包则以动态客户端 bundle 到达。
 
+省略 `sessionId` 时，`SessionProvider` 跟随 focused Session。明确传入 `sessionId` 时，它改为绑定 `ctx.sessions.provideInfoOf(id)`，因此布局可以为每个可见 Session 各渲染一次同一棵 Session 作用域 slot 树。每个 provider 以 SessionId 作为子树 key；focus 变化不会卸载显式绑定的树，未知 id 则渲染已声明的 empty 分支且不改变 Hook 顺序。
+
 ## 模型体验
 
 无，因为 UI 渲染器只组装浏览器 UI，不贡献模型可见输入。

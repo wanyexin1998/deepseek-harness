@@ -41,6 +41,7 @@ function hostOver(core: SlotCore): SlotRendererHost {
     sessions: {
       list: { getSnapshot: () => ({}), subscribe: () => () => {} },
       provideInfo: { getSnapshot: () => absentInfo, subscribe: () => () => {} },
+      provideInfoOf: () => undefined,
     },
     workspaces: {
       list: { getSnapshot: () => ({}), subscribe: () => () => {} },

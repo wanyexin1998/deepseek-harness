@@ -29,6 +29,7 @@ import type { SnapshotStore } from '../contract/store.ts'
 import { createSnapshotStore } from '../contract/store.ts'
 import type { SessionFace } from '../contract/session.ts'
 import type { AgentContext, ISessions } from '../contract/sessions.ts'
+import type { SessionPresentation } from '../contract/sessions.ts'
 import { createScope, scopeOf as scopeTagOf } from '../agents/scope.ts'
 import type { ConversationRuntime } from './conversation-assembler.ts'
 import { SessionManager } from './manager.ts'
@@ -36,6 +37,10 @@ import type { SessionRemotes } from './remotes.ts'
 import type { SessionListPhase, SessionSearchResultItem, SubagentCatalogSnapshot } from './manager.ts'
 import type { PendingInteractionStatus } from './pending.ts'
 import { SessionProvideChannel } from './provide.ts'
+import {
+  initialPresentationState, transitionPresentation,
+  type SessionPresentationCapacity, type SessionPresentationState,
+} from './presentation.ts'
 import type { Session } from './session.ts'
 
 /** Session list row projected from the host list RPC plus live stream increments. */
@@ -72,6 +77,29 @@ export interface SessionSummary {
   projectionValues?: Readonly<Partial<SessionProjectionMap>>
 }
 
+/** Per-session render-bundle source retained by identity for explicit providers. */
+interface PerIdProvideCell {
+  snapshot: SessionMaybeProvideInfo
+  listeners: Set<() => void>
+  observable: HostObservable<SessionMaybeProvideInfo>
+}
+
+/** Build a per-id source whose closures read through the stable cell. */
+function createPerIdProvideCell(read: () => SessionMaybeProvideInfo): PerIdProvideCell {
+  const cell: PerIdProvideCell = {
+    snapshot: read(),
+    listeners: new Set(),
+    observable: {
+      getSnapshot: () => cell.snapshot,
+      subscribe: (listener) => {
+        cell.listeners.add(listener)
+        return () => { cell.listeners.delete(listener) }
+      },
+    },
+  }
+  return cell
+}
+
 /**
  * Session list store shape. `current` rides the same snapshot (arbitrated:
  * the single useSessions standard hook reads list and selection together —
@@ -83,6 +111,8 @@ export interface SessionListState {
   /** Host rows plus the current addressed subagent route used by navigation. */
   byId: Record<SessionId, SessionSummary>
   current: SessionId | undefined
+  /** Atomic multi-session presentation state; `focused` is the visible interaction owner. */
+  presentation: SessionPresentationState
   /** Arrival lifecycle projected 1:1 from the manager snapshot (see SessionListPhase): empty-with-ready means "truly no sessions". */
   phase: SessionListPhase
   /** Direct durable catalogs keyed by their selected parent address. */
@@ -245,6 +275,8 @@ export class SessionRuntime implements ISessions {
    * current id republishes the bundle instead of stranding mounted entries.
    */
   readonly currentProvideInfo: HostObservable<SessionMaybeProvideInfo>
+  /** Versioned navigation/layout face over the list store's presentation projection. */
+  readonly presentation: SessionPresentation
 
   /**
    * Persisted selection cell (the durable half of `list.current`). Private on
@@ -259,13 +291,14 @@ export class SessionRuntime implements ISessions {
   private readonly scopes = new Map<SessionId, ScopeRecord>()
   /** The provide channel (roster, materialization rules, current projection) — shared with the test runtime's double. */
   private readonly provideChannel: SessionProvideChannel
-  /**
-   * The staged session id — follows `list.current` exactly, holding its last
-   * defined value across masked gaps (a transiently absent selection blanks
-   * `current` without moving the stage, so reconnect re-pulls and removals
-   * keep the staged scope's frozen view alive until the stage moves on).
-   */
-  private watched: SessionId | undefined
+  /** Authoritative presentation membership projected into every list snapshot. */
+  private presentationSnapshot = initialPresentationState()
+  /** Effect-lifetime capacity requests; the maximum live request wins. */
+  private readonly presentationCapacityRequests = new Set<{ readonly capacity: SessionPresentationCapacity }>()
+  /** Explicit SessionProvider sources keyed by their stable session identity. */
+  private readonly perIdProvideCells = new Map<SessionId, PerIdProvideCell>()
+  /** Sessions whose event windows have entered the visible presentation. */
+  private watched = new Set<SessionId>()
   /** Removed-while-staged sessions whose teardown waits for the stage to move away. */
   private readonly deferredRemovals = new Set<SessionId>()
 
@@ -302,7 +335,19 @@ export class SessionRuntime implements ISessions {
     this.list = createSnapshotStore<SessionListState>({
       ids: [], byId: {}, current: undefined, phase: 'pending',
       subagentsByParent: {}, jobsBySession: {}, currentAddress: undefined,
+      presentation: this.presentationSnapshot,
     })
+    this.presentation = {
+      protocol: 2,
+      state: {
+        getSnapshot: () => this.list.getSnapshot().presentation,
+        subscribe: listener => this.list.subscribe(listener),
+      },
+      open: (id, options) => { this.openPresentation(id, options?.disposition ?? 'replace-focused') },
+      focus: (id) => { this.focusPresentation(id) },
+      close: (id) => { this.closePresentation(id) },
+      requestCapacity: capacity => this.requestPresentationCapacity(capacity),
+    }
     // The manager owns wire truth; the store is its projection. Manager
     // notifications are already microtask-batched.
     this.manager.subscribe(() => { this.projectList() })
@@ -314,14 +359,16 @@ export class SessionRuntime implements ISessions {
     // touches only session-side state and its own microtask-batched notifier.
     // The current-provide projection follows the same current writes.
     this.list.subscribe(() => {
-      this.followCurrent()
+      this.followPresentation()
       this.provideChannel.publishCurrent()
+      this.refreshPerIdProvides()
     })
     this.provideChannel = new SessionProvideChannel({
       rebuildBundles: () => {
         for (const record of this.scopes.values()) {
           record.provideInfo = this.provideChannel.materializeInfo(record.binding)
         }
+        this.refreshPerIdProvides()
       },
       resolveCurrent: () => this.maybeProvideInfo(this.list.getSnapshot().current),
     })
@@ -370,7 +417,7 @@ export class SessionRuntime implements ISessions {
    * @param id - listed or addressed session id.
    */
   open(id: SessionId): void {
-    this.manager.select(id)
+    this.openPresentation(id, 'replace-focused')
   }
 
   /**
@@ -378,7 +425,17 @@ export class SessionRuntime implements ISessions {
    * @param address - catalog-derived parent and child ids.
    */
   openSubagent(address: SubagentAddress): void {
-    this.manager.selectSubagent(address)
+    const previous = this.presentationSnapshot
+    const next = transitionPresentation(previous, {
+      type: 'open', id: address.childSessionId, disposition: 'replace-focused',
+    })
+    this.presentationSnapshot = next
+    try {
+      this.manager.selectSubagent(address)
+    } catch (error) {
+      this.presentationSnapshot = previous
+      throw error
+    }
   }
 
   /**
@@ -420,6 +477,9 @@ export class SessionRuntime implements ISessions {
    * per the masked-gap contract until the next open() moves the stage.
    */
   clear(): void {
+    this.presentationSnapshot = {
+      visible: [], focused: undefined, capacity: this.presentationSnapshot.capacity,
+    }
     this.manager.clearSelection()
   }
 
@@ -577,6 +637,33 @@ export class SessionRuntime implements ISessions {
     return this.resolve(id)?.binding
   }
 
+  /** Resolve the renderer's explicit per-session provide source. */
+  provideInfoOf(id: SessionId): HostObservable<SessionMaybeProvideInfo> | undefined {
+    if (!this.eligible(id)) return undefined
+    let cell = this.perIdProvideCells.get(id)
+    if (cell === undefined) {
+      cell = createPerIdProvideCell(() => this.maybeProvideInfo(id))
+      this.perIdProvideCells.set(id, cell)
+    }
+    return cell.observable
+  }
+
+  /** Republish explicit provider sources after list or provider-roster changes. */
+  private refreshPerIdProvides(): void {
+    for (const [id, cell] of this.perIdProvideCells) {
+      const next = this.maybeProvideInfo(id)
+      if (next === cell.snapshot) continue
+      cell.snapshot = next
+      for (const listener of [...cell.listeners]) {
+        try {
+          listener()
+        } catch (error) {
+          console.error('sessions.provideInfoOf subscriber failed:', error)
+        }
+      }
+    }
+  }
+
   /**
    * Resolve one session's render-layer standard-props bundle (ctx never
    * enters the render layer; the renderer subscribes to
@@ -597,28 +684,25 @@ export class SessionRuntime implements ISessions {
   }
 
   /**
-   * Move the stage to the list's current session: sweep teardowns deferred
-   * behind the previous occupant and pull the new occupant's history window.
-   * Staging IS the open signal — the window opens ⟺ the session is on stage
-   * — and open() is idempotent (an in-flight or completed open no-ops; a
-   * failed one retries the next time current is touched).
+   * Open each newly visible session window. Membership, rather than focus,
+   * owns the event-window lifetime, so focus changes do not re-pull either
+   * pane and a beside open starts the second window immediately.
    */
-  private followCurrent(): void {
+  private followPresentation(): void {
     const snapshot = this.list.getSnapshot()
-    const current = snapshot.current
-    // A masked gap (current blanked while the selection's session is
-    // transiently absent) holds the stage: tearing down on the gap would
-    // destroy exactly the frozen scope the mask exists to preserve.
-    if (current === undefined || snapshot.byId[current] === undefined || current === this.watched) return
-    this.watched = current
+    const visible = new Set(snapshot.presentation.visible)
+    const entered = [...visible].filter(id => !this.watched.has(id))
+    this.watched = visible
     this.sweepDeferred()
-    const record = this.resolve(current)
-    /* v8 ignore next 3 -- defensive: current is always a listed id (open()
-     * validates and the projection masks absent selections), so resolve
-     * cannot miss; kept so a future current writer cannot crash the notify. */
-    if (record !== undefined) {
-      void record.session.open()
-      void this.manager.refreshSubagents(current)
+    for (const id of entered) {
+      if (snapshot.byId[id] === undefined) continue
+      const record = this.resolve(id)
+      /* v8 ignore next 3 -- listed presentation members resolve; retained for
+       * a future address kind whose eligibility may expire during projection. */
+      if (record !== undefined) {
+        void record.session.open()
+        void this.manager.refreshSubagents(id)
+      }
     }
   }
 
@@ -729,15 +813,111 @@ export class SessionRuntime implements ISessions {
         ...(currentAddress === undefined ? {} : { subagentAddress: currentAddress }),
       })
     }
-    this.list.set({ ids, byId, current, phase, subagentsByParent, jobsBySession, currentAddress })
+    let presentation = this.presentationSnapshot
+    if (current !== undefined) {
+      const eligible = byId[current] === undefined ? ids : [...ids, current]
+      presentation = transitionPresentation(presentation, { type: 'reconcile', eligible })
+      presentation = presentation.visible.includes(current)
+        ? transitionPresentation(presentation, { type: 'focus', id: current })
+        : transitionPresentation(presentation, {
+          type: 'open', id: current, disposition: 'replace-focused',
+        })
+    }
+    this.presentationSnapshot = presentation
+    this.list.set({
+      ids, byId, current, phase, subagentsByParent, jobsBySession, currentAddress, presentation,
+    })
     this.pruneScopes()
+  }
+
+  /** Apply an open transition and commit its focused selection through the manager. */
+  private openPresentation(
+    id: SessionId,
+    disposition: 'replace-focused' | 'beside',
+  ): void {
+    const previous = this.presentationSnapshot
+    const next = transitionPresentation(previous, { type: 'open', id, disposition })
+    if (next === previous) return
+    this.presentationSnapshot = next
+    try {
+      this.manager.select(id)
+    } catch (error) {
+      this.presentationSnapshot = previous
+      throw error
+    }
+    if (disposition === 'beside' && previous.visible.length >= previous.capacity) {
+      for (const displaced of previous.visible) {
+        if (!next.visible.includes(displaced)) this.retireScope(displaced)
+      }
+    }
+  }
+
+  /** Focus an already-visible session without changing its spatial position. */
+  private focusPresentation(id: SessionId): void {
+    const previous = this.presentationSnapshot
+    const next = transitionPresentation(previous, { type: 'focus', id })
+    if (next === previous) return
+    this.presentationSnapshot = next
+    try {
+      this.manager.select(id)
+    } catch (error) {
+      this.presentationSnapshot = previous
+      throw error
+    }
+  }
+
+  /** Close a visible session and commit the reducer-selected neighboring focus. */
+  private closePresentation(id: SessionId): void {
+    const previous = this.presentationSnapshot
+    const next = transitionPresentation(previous, { type: 'close', id })
+    if (next === previous) return
+    this.presentationSnapshot = next
+    if (next.focused === previous.focused) {
+      this.projectList()
+    } else if (next.focused === undefined) {
+      this.manager.clearSelection()
+    } else {
+      this.manager.select(next.focused)
+    }
+    this.retireScope(id)
+  }
+
+  /** Register one max-wins capacity request and collapse when it is released. */
+  private requestPresentationCapacity(capacity: SessionPresentationCapacity): () => void {
+    const request = { capacity }
+    this.presentationCapacityRequests.add(request)
+    this.setPresentationCapacity(this.effectivePresentationCapacity())
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      this.presentationCapacityRequests.delete(request)
+      this.setPresentationCapacity(this.effectivePresentationCapacity())
+    }
+  }
+
+  /** Resolve protocol-2 capacity from all live requests. */
+  private effectivePresentationCapacity(): SessionPresentationCapacity {
+    return [...this.presentationCapacityRequests].some(request => request.capacity === 2) ? 2 : 1
+  }
+
+  /** Publish a capacity change through the same list snapshot as membership. */
+  private setPresentationCapacity(capacity: SessionPresentationCapacity): void {
+    const previous = this.presentationSnapshot
+    const next = transitionPresentation(this.presentationSnapshot, { type: 'set-capacity', capacity })
+    if (next === this.presentationSnapshot) return
+    this.presentationSnapshot = next
+    this.projectList()
+    for (const overflow of previous.visible) {
+      if (!next.visible.includes(overflow)) this.retireScope(overflow)
+    }
   }
 
   /** Tear down scope + instance for no-longer-eligible sessions off stage; the staged one defers until the stage moves. */
   private pruneScopes(): void {
     for (const [id, record] of this.scopes) {
       if (this.eligible(id)) continue
-      if (id === this.watched) {
+      if (this.watched.has(id)) {
         this.deferredRemovals.add(id)
         continue
       }
@@ -755,6 +935,7 @@ export class SessionRuntime implements ISessions {
    * durable truth, a reopen lazily rebuilds and backfills via open().
    */
   private dropScope(id: SessionId, record: ScopeRecord): void {
+    this.perIdProvideCells.delete(id)
     void record.fiber.dispose()
     // Release the Session's dispatch point with the scope it belongs to (a
     // surviving instance — the live Intent — rebinds when resolve re-mints).
@@ -771,7 +952,7 @@ export class SessionRuntime implements ISessions {
       /* v8 ignore next -- defensive: only the staged id ever defers, and every
        * stage move sweeps first, so the set cannot contain the id the stage just
        * moved to; kept as a guard against future extra sweep call sites. */
-      if (id === this.watched) continue
+      if (this.watched.has(id)) continue
       // Eligible again? (A re-added id cancels the deferred teardown.)
       if (this.eligible(id)) {
         this.deferredRemovals.delete(id)
@@ -787,5 +968,15 @@ export class SessionRuntime implements ISessions {
         this.dropScope(id, record)
       }
     }
+  }
+
+  /** Retire one visible presentation's client scope while leaving its durable Session listed. */
+  private retireScope(id: SessionId): void {
+    const record = this.scopes.get(id)
+    if (record === undefined) return
+    this.watched.delete(id)
+    this.deferredRemovals.delete(id)
+    this.scopes.delete(id)
+    this.dropScope(id, record)
   }
 }

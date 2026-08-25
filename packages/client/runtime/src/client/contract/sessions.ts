@@ -17,10 +17,43 @@ import type { SessionSearchResultItem } from '../sessions/manager.ts'
 import type {
   SessionBinding, SessionListState, SessionProvideDescriptor,
 } from '../sessions/service.ts'
+import type {
+  SessionOpenDisposition, SessionPresentationCapacity, SessionPresentationState,
+} from '../sessions/presentation.ts'
 import type { SessionFace } from './session.ts'
 import type { ObservableSnapshot } from './store.ts'
 
 export type { AgentContext } from '../agents/scope.ts'
+
+/** Versioned multi-session presentation face consumed by navigation and layout plugins. */
+export interface SessionPresentation {
+  /** Presentation interface revision implemented by this runtime. */
+  readonly protocol: 2
+  /** Stable visible membership, interaction focus, and effective capacity. */
+  readonly state: ObservableSnapshot<SessionPresentationState>
+  /**
+   * Open a listed session by replacing the focus or placing it beside the focus.
+   * @param id - listed session id.
+   * @param options - presentation disposition; ordinary navigation replaces the focus.
+   */
+  open(id: SessionId, options?: { readonly disposition?: SessionOpenDisposition }): void
+  /**
+   * Focus an already-visible session without moving its pane.
+   * @param id - visible session id; other ids are ignored.
+   */
+  focus(id: SessionId): void
+  /**
+   * Close one visible presentation without deleting the durable session.
+   * @param id - visible session id; other ids are ignored.
+   */
+  close(id: SessionId): void
+  /**
+   * Request a visible-session capacity for the caller's effect lifetime.
+   * @param capacity - protocol-2 single- or dual-pane capacity.
+   * @returns disposer releasing the request and collapsing overflow around the focus.
+   */
+  requestCapacity(capacity: SessionPresentationCapacity): () => void
+}
 
 /** The sessions-service face injected as `ctx.sessions`. */
 export interface ISessions {
@@ -28,6 +61,14 @@ export interface ISessions {
   readonly list: ObservableSnapshot<SessionListState>
   /** Atomic current-session provide projection (the renderer host's `sessions.provideInfo` feed). */
   readonly currentProvideInfo: HostObservable<SessionMaybeProvideInfo>
+  /**
+   * Resolve an identity-stable render bundle source for one listed session.
+   * @param id - session id bound by an explicit SessionProvider.
+   * @returns per-id source, or undefined while the session is not addressable.
+   */
+  provideInfoOf(id: SessionId): HostObservable<SessionMaybeProvideInfo> | undefined
+  /** Multi-session presentation membership and actions. */
+  readonly presentation: SessionPresentation
   /**
    * The `session.search` result bound the wire schema fixes, exposed to
    * presentation as injected data. Not per-connection state: every transport

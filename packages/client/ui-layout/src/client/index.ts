@@ -1,19 +1,23 @@
 /**
  * Layout plugin, browser half: one register() call contributes AppFrame into
  * the runtime's built-in 'root' slot and, in the same breath, declares the
- * four child slots (declaration = exclusive render authority), seats the
+ * six child slots (declaration = exclusive render authority), seats the
  * layout store (panel geometry), and wires the panel-action service face.
  * ctx.layout is the cross-plugin panel-action contract; navigation state lives
  * with the runtime sessions service. A second effect seats the theme
  * presenter, which projects ctx.theme snapshots onto document.body.
  */
-import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
+import { createSnapshotStore, type ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
+import type { SessionId } from '@deepseek-ai/dsh-client-runtime/client'
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
+import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { PanelActions } from './service.ts'
 import { AppFrame } from './AppFrame.tsx'
 import { createLayoutStore } from './stores.ts'
 import { LayoutController } from './service.ts'
 import { ThemePresenter } from './theme-presenter.ts'
+import { en, NS, zh } from './locales.ts'
+import { clampRatio, SPLIT_RATIO_DEFAULT } from './columns.ts'
 
 // Contract exports only (export-convergence rule: cross-package consumers
 // keep a symbol exported; test-only/package-internal symbols live off /src).
@@ -33,7 +37,7 @@ declare module '@deepseek-ai/cordis' {
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     // The 'root' entry itself is the runtime's built-in slot (declared
-    // there); these four are the frame's children, declared by the same
+    // there); these six are the frame's children, declared by the same
     // register() call that contributes AppFrame. Session owners never pass
     // sessionId: the framework injects it as a standard prop.
     /**
@@ -71,6 +75,26 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      */
     'details': { kind: 'single'; scope: 'session'; owner: DetailsOwnerProps }
     /**
+     * One right-docked surface inside each visible Session Pane. The frame
+     * renders this seat only for split presentation members, under that
+     * Pane's explicit SessionProvider. An empty seat consumes no width.
+     *
+     * Panel providers own their width, open state and internal controls. The
+     * frame reports focus only for command routing; focus changes do not
+     * mount, unmount, open or close an occupant.
+     */
+    'session.pane.right': { kind: 'list'; scope: 'session'; owner: SessionPanePanelOwnerProps }
+    /**
+     * One bottom-docked surface inside each visible Session Pane. The frame
+     * renders this seat only for split presentation members, under that
+     * Pane's explicit SessionProvider. An empty seat consumes no height.
+     *
+     * Panel providers own their height, open state and internal controls.
+     * Each Pane keeps its own bottom row, so one occupant never resizes a
+     * sibling Pane.
+     */
+    'session.pane.bottom': { kind: 'list'; scope: 'session'; owner: SessionPanePanelOwnerProps }
+    /**
      * Frame-wide floating layer, above every column and outside their scroll
      * containers. Deliberately generic and unowned by any feature: a badge, a
      * toast stack or a status pill all belong here, and entries order among
@@ -104,8 +128,14 @@ export interface ConvOwnerProps {}
 /** Details owner share: empty — sessionId arrives as a framework-standard prop. */
 export interface DetailsOwnerProps {}
 
+/** Pane-local panel owner share; Session identity arrives from the framework. */
+export interface SessionPanePanelOwnerProps {
+  /** Whether this Pane currently owns keyboard and panel-command routing. */
+  focused: boolean
+}
+
 /** Required services (cordis fiber inject — the loader passes all module exports as an object plugin). */
-export const inject = ['slots', 'theme']
+export const inject = ['slots', 'theme', 'sessions', 'locale']
 
 /**
  * Client plugin body: provide ctx.layout, then one register() call — AppFrame
@@ -115,14 +145,26 @@ export const inject = ['slots', 'theme']
  */
 export function apply(ctx: ClientContext): void {
   const layout = new LayoutController()
+  const splitRatio = createSnapshotStore(SPLIT_RATIO_DEFAULT, {
+    persist: { name: 'dsh.ui.sessionPanes.splitRatio' },
+  })
+  const restoredRatio = splitRatio.getSnapshot()
+  const normalizedRatio = typeof restoredRatio === 'number' && Number.isFinite(restoredRatio)
+    ? clampRatio(restoredRatio)
+    : SPLIT_RATIO_DEFAULT
+  if (normalizedRatio !== restoredRatio) splitRatio.set(normalizedRatio)
+  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-layout: dictionaries')
   ctx.effect(() => {
     const disposeService = ctx.reflect.provide('layout', layout)
     const disposeRegistration = ctx.slots.register({
       name: 'root',
+      locale: NS,
       children: {
         'sidebar': { kind: 'single', scope: 'root' },
         'conversation': { kind: 'single', scope: 'session-maybe' },
         'details': { kind: 'single', scope: 'session' },
+        'session.pane.right': { kind: 'list', scope: 'session' },
+        'session.pane.bottom': { kind: 'list', scope: 'session' },
         'shell.overlay': { kind: 'list', scope: 'root' },
       },
       // Exclusive store: the factory itself — the framework instantiates per
@@ -132,7 +174,16 @@ export function apply(ctx: ClientContext): void {
       // conversation business actions belong to their registrants.
       inject: (actions: PanelActions) => {
         layout.attachPanels(actions)
-        return {}
+        return {
+          presentationActions: {
+            focus: (id: string) => { ctx.sessions.presentation.focus(id as SessionId) },
+            close: (id: string) => { ctx.sessions.presentation.close(id as SessionId) },
+          },
+          splitRatio: {
+            source: splitRatio,
+            set: (value: number) => { splitRatio.set(clampRatio(value)) },
+          },
+        }
       },
     }, AppFrame)
     return () => {

@@ -312,7 +312,7 @@ function SessionHoverContent({ node, now, t }: { node: SessionNode; now: number;
 export function SearchResultItem({ result, currentId, onOpen, t }: {
   result: SearchResultNode
   currentId: string | undefined
-  onOpen: (id: SearchResultNode['id']) => void
+  onOpen: (id: SearchResultNode['id'], disposition?: 'replace-focused' | 'beside') => void
   t: RowTranslate
 }) {
   const selected = result.id === currentId
@@ -324,7 +324,10 @@ export function SearchResultItem({ result, currentId, onOpen, t }: {
       className={clsx(css.searchResultRow, selected && css.selected)}
       role="treeitem"
       aria-selected={selected}
-      onClick={() => { onOpen(result.id) }}
+      onClick={(event) => {
+        if (event.ctrlKey || event.metaKey) onOpen(result.id, 'beside')
+        else onOpen(result.id)
+      }}
     >
       <span className={css.searchResultHeading}>
         <span className={css.slot}>
@@ -363,7 +366,7 @@ export function SessionNodeItem({ node, currentId, now, onOpen, onRename, onFork
   node: SessionNode
   currentId: string | undefined
   now: number
-  onOpen: (id: SessionNode['id']) => void
+  onOpen: (id: SessionNode['id'], disposition?: 'replace-focused' | 'beside') => void
   /** Open the browser-owned session rename dialog (row menu action). */
   onRename: (id: SessionNode['id'], currentTitle: string) => void
   /** Fork a session at its last completed turn (row menu action). */
@@ -402,7 +405,10 @@ export function SessionNodeItem({ node, currentId, now, onOpen, onRename, onFork
       )}
       role="treeitem"
       aria-selected={selected}
-      onClick={() => { onOpen(node.id) }}
+      onClick={(event) => {
+        if (event.ctrlKey || event.metaKey) onOpen(node.id, 'beside')
+        else onOpen(node.id)
+      }}
       draggable={drag !== undefined}
       onDragStart={drag === undefined
         ? undefined

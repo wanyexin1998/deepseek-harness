@@ -145,6 +145,8 @@ describe('workspace browser rows', () => {
     expect(screen.queryByRole('button', { name: /展开|收起/ })).toBeNull()
     fireEvent.click(row)
     expect(onOpen).toHaveBeenCalledWith(node.id)
+    fireEvent.click(row, { ctrlKey: true })
+    expect(onOpen).toHaveBeenLastCalledWith(node.id, 'beside')
   })
 
   it('shows the green done dot only on a finished, unviewed session (live activity wins the slot)', () => {
