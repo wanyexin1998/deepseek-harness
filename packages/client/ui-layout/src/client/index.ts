@@ -180,9 +180,9 @@ export function apply(ctx: ClientContext): void {
             close: (id: string) => { ctx.sessions.presentation.close(id as SessionId) },
           },
           splitRatio: {
-            source: splitRatio,
             set: (value: number) => { splitRatio.set(clampRatio(value)) },
           },
+          hooks: { splitRatio },
         }
       },
     }, AppFrame)

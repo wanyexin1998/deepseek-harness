@@ -64,6 +64,7 @@ describe('ui-layout client apply', () => {
     }
     const injected = (slots.entries('root')[0]!.inject as (actions: never) => object)(actions as never)
     expect(injected).toHaveProperty('presentationActions')
+    expect(injected).toHaveProperty('hooks.splitRatio')
     const face = (injected as { presentationActions: { focus(id: string): void; close(id: string): void } }).presentationActions
     face.focus('s1')
     face.close('s2')

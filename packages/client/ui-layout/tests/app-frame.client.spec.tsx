@@ -103,7 +103,8 @@ function mountFrame() {
       useWorkspaces={((sel: (s: WorkspaceListState) => unknown) => sel(workspaceState)) as never}
       SessionProvider={SessionProviderStub}
       presentationActions={presentationActions}
-      splitRatio={{ source: ratio, set: (value) => { ratio.set(value) } }}
+      splitRatio={{ set: (value) => { ratio.set(value) } }}
+      useSplitRatio={hookOf(ratio)}
       t={key => key}
     />
   )

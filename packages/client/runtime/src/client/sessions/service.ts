@@ -845,10 +845,8 @@ export class SessionRuntime implements ISessions {
       this.presentationSnapshot = previous
       throw error
     }
-    if (disposition === 'beside' && previous.visible.length >= previous.capacity) {
-      for (const displaced of previous.visible) {
-        if (!next.visible.includes(displaced)) this.retireScope(displaced)
-      }
+    for (const displaced of previous.visible) {
+      if (!next.visible.includes(displaced)) this.retireScope(displaced)
     }
   }
 

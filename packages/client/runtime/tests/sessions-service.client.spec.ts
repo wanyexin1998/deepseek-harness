@@ -161,15 +161,16 @@ describe('scope tree', () => {
     expect(b.svc.scope(sid('s1'))).toBe(scoped)
   })
 
-  it('cancels a deferred teardown when the id reappears in the list', async () => {
+  it('cancels deferred removal when the id reappears, then retires it on presentation replacement', async () => {
     const b = bench()
     await feedList(b, [{ id: 's1' }])
     const scoped = b.svc.scope(sid('s1'))
     b.svc.open(sid('s1'))
     await feedList(b, []) // removed while staged → deferred
     await feedList(b, [{ id: 's1' }, { id: 's2' }]) // reappears (current resurfaces, stage unchanged)
-    b.svc.open(sid('s2')) // stage moves; sweep must NOT tear down the re-listed s1
     expect(b.svc.scope(sid('s1'))).toBe(scoped)
+    b.svc.open(sid('s2'))
+    expect(b.svc.scope(sid('s1')) === scoped).toBe(false)
   })
 })
 
@@ -277,6 +278,18 @@ describe('session presentation', () => {
       visible: ['b'], focused: 'b', capacity: 1,
     })
     releaseTwo()
+  })
+
+  it('retires the displaced scope when ordinary navigation replaces the focused pane', async () => {
+    const b = bench()
+    await feedList(b, [{ id: 'a' }, { id: 'b' }])
+    b.svc.presentation.open(sid('a'))
+    const aScope = b.svc.scope(sid('a'))
+
+    b.svc.presentation.open(sid('b'))
+
+    expect(b.svc.presentation.state.getSnapshot()).toMatchObject({ visible: ['b'], focused: 'b' })
+    expect(b.svc.scope(sid('a')) === aScope).toBe(false)
   })
 
   it('rolls back a failed unknown-session open without publishing presentation state', async () => {

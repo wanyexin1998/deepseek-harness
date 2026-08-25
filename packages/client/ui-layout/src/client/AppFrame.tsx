@@ -10,30 +10,31 @@
  * through the three framework shares — zero cordis or framework imports,
  * zero self-made hooks.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { PropsRenderSlots, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
+import type { HostObservable, InjectFace, PropsRenderSlots, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
 import type { LayoutLocaleKey } from './locales.ts'
 import { computeColumns, SIDEBAR_AUTO_COLLAPSE, SIDEBAR_DEFAULT, SPLIT_MIN_CENTER } from './columns.ts'
 import type { createLayoutStore } from './stores.ts'
 import css from './AppFrame.module.css'
 
-/** Full composed props: runtime share + child-slot render share + store share. */
+/** Layout-owned callbacks and reactive facts bound by the slot renderer. */
+export interface AppFrameInjected {
+  presentationActions: {
+    focus(id: string): void
+    close(id: string): void
+  }
+  splitRatio: { set(value: number): void }
+  hooks: { splitRatio: HostObservable<number> }
+  t: (key: LayoutLocaleKey) => string
+}
+
+/** Full composed props: runtime share + child-slot render share + store share + inject face. */
 export type AppFrameProps =
   & PropsRuntime<'root'>
   & PropsRenderSlots<'sidebar' | 'conversation' | 'details' | 'session.pane.right' | 'session.pane.bottom' | 'shell.overlay'>
   & PropsStore<ReturnType<typeof createLayoutStore>>
-  & {
-    presentationActions: {
-      focus(id: string): void
-      close(id: string): void
-    }
-    splitRatio: {
-      source: { subscribe: (listener: () => void) => () => void; getSnapshot: () => number }
-      set(value: number): void
-    }
-    t: (key: LayoutLocaleKey) => string
-  }
+  & InjectFace<AppFrameInjected>
 
 /** Center column grid item (session-body building block). */
 function CenterColumn(props: { children?: ReactNode }) {
@@ -104,14 +105,12 @@ export function AppFrame({
   SessionProvider,
   presentationActions,
   splitRatio,
+  useSplitRatio,
   t,
 }: AppFrameProps) {
   const panels = useStore(s => s)
   const presentation = useSessions(s => s.presentation)
-  const splitRatioValue = useSyncExternalStore(
-    listener => splitRatio.source.subscribe(listener),
-    () => splitRatio.source.getSnapshot(),
-  )
+  const splitRatioValue = useSplitRatio(value => value)
   const paneTitles = useSessions(s => s.byId)
   const detailsSession = useSessions((s) => {
     const current = s.current
