@@ -35,9 +35,11 @@ kind: "package-reference"
 
 一条消息仅有的一张图按长边 240px 渲染（宽高比钳制在 [0.25, 4]，从不放大）；多图中的一张渲染为固定 64px 方块。加载完成的图片单击打开文档级灯箱；加载失败则显示重试控件。灯箱按 Escape、按下遮罩或点关闭按钮关闭，并把焦点还给打开者。
 
-### 拖放遮罩
+### 拖放目标与遮罩
 
-文件拖拽悬停页面时，全视口遮罩宣布可拖放：插画、标题，接受拖放时再加一行上限说明。遮罩只呈现状态——接受或拒绝由持有方的 document 级监听器决定。
+文件拖拽悬停页面时，遮罩宣布可拖放：插画、标题，接受拖放时再加一行上限说明。遮罩只呈现状态——接受或拒绝由持有方的 document 级监听器决定。
+
+分屏视图为每个 pane 各挂载一个 composer，因此摄入按拖拽所在的 pane 隔离：只有那个 pane 的草稿收到图片，也只有那个 pane 显示遮罩。没有 pane 祖先的 composer——目前即单 pane 呈现——回退为全文档行为，遮罩铺满全视口。无论哪种情况，监听器都会取消文档中任意位置（包括两个 pane 之间的空白）的文件 `dragover`／`drop`，浏览器因此永远不会导航到被拖入的文件。
 
 -----
 
@@ -48,6 +50,8 @@ kind: "package-reference"
 <summary>实现细节——点击展开</summary>
 
 插件通过 `ctx.slots.inject` 等待 `conversation.input.attachments`、`conversation.message.images` 与 `conversation.trajectory.images`。随后它注册 composer rail、文档拖放目标、供 Chat 和 Trajectory 共用的历史图片 gallery，以及原图灯箱。呈现组件保持纯 props：conversation 槽位持有方提供附件数据、图片加载、回调与语言包翻译器；包入口不导出任何组件。
+
+`ComposerAttachments` 把四个拖拽监听器保留在 `document` 上，并把 pane 局部的反应（拖入／拖出深度计数、遮罩、`dropEffect` 写入、`onAddImages`）挡在一道归属判定之后：它通过自身始终渲染的 `data-dsh-attachments-pane-anchor` 锚点向上查找 `[data-session-pane]` 祖先——该锚点是用于 pane 归属判定的内部实现细节，不是公开约定——只对落在该 pane 内的事件作出反应；若没有 pane 祖先则对一切事件作出反应。文件 `dragover`／`drop` 的 `preventDefault()` 保持无条件执行：若把监听器改挂到 pane 元素本身，所有 pane 之外的区域就不再被取消，那里一次误拖放会让页面导航走，摧毁所有 pane 的状态。`DropOverlay` portal 进归属的 pane 元素并以 `position: absolute` 裁切其中；没有 pane 时 portal 到 `document.body` 并用 `position: fixed`（与灯箱同样出于变换祖先的考虑）。
 
 | 文件 | 职责 |
 |---|---|

@@ -35,9 +35,11 @@ A draft image shows as a fixed 64px thumbnail in one horizontally scrolling row;
 
 A message's lone image renders at 240px on its longer edge (aspect clamped to [0.25, 4], never upscaled); images among several render as fixed 64px squares. A loaded image opens the document-level lightbox on click; a failed load shows a retry control instead. The lightbox closes on Escape, a mask press, or its close control, and restores focus to its opener.
 
-### Drop overlay
+### Drop target and overlay
 
-While a file drag is over the page, the full-viewport overlay announces the drop: illustration, title, and a limits line when drops are accepted. The overlay only shows state — the owner's document-level listeners decide accept or reject.
+While a file drag is over the page, the overlay announces the drop: illustration, title, and a limits line when drops are accepted. The overlay only shows state — the owner's document-level listeners decide accept or reject.
+
+Split view mounts one composer per pane, so intake is scoped to the pane the drag is over: only that pane's draft receives the images, and only that pane shows the overlay. A composer with no pane ancestor — today, the single-pane presentation — falls back to the whole-document behavior with a full-viewport overlay. Either way the listeners cancel a file `dragover`/`drop` everywhere in the document, including the space between panes, so the browser never navigates away to the dropped file.
 
 -----
 
@@ -48,6 +50,8 @@ While a file drag is over the page, the full-viewport overlay announces the drop
 <summary>Implementation internals — click to expand</summary>
 
 The plugin waits for `conversation.input.attachments`, `conversation.message.images`, and `conversation.trajectory.images` through `ctx.slots.inject`. It then registers the composer rail, document drop target, shared history gallery for Chat and Trajectory, and original-image lightbox. The presentation components are pure props: the conversation slot owner supplies attachment data, image loading, callbacks, and the locale translator; the package entry exports no components.
+
+`ComposerAttachments` keeps its four drag listeners on `document` and gates the pane-local reactions (the enter/leave depth count, the overlay, the `dropEffect` write, `onAddImages`) behind an ownership check: it resolves the `[data-session-pane]` ancestor of its own always-rendered `data-dsh-attachments-pane-anchor` anchor — an internal anchor for pane resolution, not a public contract — and reacts only to events landing inside that pane, or to everything when no pane wraps it. `preventDefault()` on a file `dragover`/`drop` stays unconditional: moving the listeners onto the pane element itself would leave the space outside every pane uncancelled, where a stray drop navigates the page away and destroys every pane's state. `DropOverlay` portals into the resolved pane element and clips to it with `position: absolute`; with no pane it portals to `document.body` at `position: fixed` (same transformed-ancestor reasoning as the lightbox).
 
 | File | Role |
 |---|---|
