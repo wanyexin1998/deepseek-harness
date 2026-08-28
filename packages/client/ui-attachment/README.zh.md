@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-对话 UI 的动态附件呈现插件。它通过 `ctx.slots.inject` 等待 conversation 包声明 `conversation.input.attachments` 与 `conversation.message.images`，随后注册输入框草稿图片栏、文档拖放目标、聊天历史图片画廊和原图灯箱。conversation slot 持有方提供附件数据、图片加载、回调及其命名空间翻译器；呈现组件保持纯 props，且不从包入口导出。
+对话 UI 的动态附件呈现插件。它通过 `ctx.slots.inject` 等待 conversation 包声明 `conversation.input.attachments` 与 `conversation.message.images`，随后注册输入框草稿图片栏、拖放目标、聊天历史图片画廊和原图灯箱。conversation slot 持有方提供附件数据、图片加载、回调及其命名空间翻译器；呈现组件保持纯 props，且不从包入口导出。
 
 ## 附件栏
 
@@ -12,9 +12,11 @@
 
 `MessageImage` 渲染一张持久化历史图片，经持有方的 `ImageLoader` 加载会话授权 URL；加载失败渲染显式重试按钮，加载完成后单击打开 `ImageLightbox`（加载中的点击被忽略）。尺寸规则对齐 DeepSeek Chat：一条消息仅有的一张图（`variant="single"`）长边 240px、展示宽高比钳制在 [0.25, 4] 之间——超出部分由 `object-fit: cover` 裁切，特别高的图锚定顶部、特别宽的图锚定左侧——且从不放大超过原始尺寸；多图中的一张（`variant="tile"`）为固定 64px 方块。`ImageGallery` 将一条消息的图片包为一个对齐的可换行弹性分组（用户消息 `end`，助手消息 `start`），按图片数量选择 variant，空列表不渲染。`ImageLightbox` 是文档级模态预览，铺在共享的对话框遮罩上（`--dsw-alias-bg-mask-1` 加 `--dsw-mask-blur`，画在独立图层上，模糊不会波及预览图本身），按 Escape、按下遮罩或点关闭按钮均可关闭，卸载时将焦点还给打开者。
 
-## 拖放遮罩
+## 拖放目标与遮罩
 
-`DropOverlay` 是文件拖拽悬停页面时的全视口邀请层：插画、标题，接受拖放时再加一行上限说明（`disabled` 换为禁用插画并隐藏上限行）。该层不接收指针事件——持有方的 document 级拖拽监听器负责 enter/leave 计数和接受与否的判定；遮罩只呈现状态。与灯箱一样经 body portal 渲染。
+`ComposerAttachments` 通过自身始终渲染的 `data-dsh-attachments-pane-anchor` 锚点（内部实现细节，非公开约定）向上查找 `[data-session-pane]` 祖先，以确定自己归属哪个 pane（如果有的话）。分屏视图会为每个 pane 各挂载一个 `ComposerAttachments`，这一归属判定使一次拖放不会波及兄弟 pane 的草稿：拖入/拖出计数、`onAddImages` 与遮罩本身，都只在事件落在该实例自己的 pane 内时才生效。若没有 pane 祖先（目前即单 pane 呈现），则回退为原先的全文档行为。但无论归属判定结果如何，`dragover`/`drop` 都会对文件拖拽无条件调用 `preventDefault()`，以便浏览器默认的"导航到文件"行为在文档任意位置（包括两个 pane 之间的空白）都保持被抑制；归属判定之外的其它反应，只有该拖放真正所属的实例才会执行。
+
+`DropOverlay` 是文件拖拽悬停页面时的邀请层：插画、标题，接受拖放时再加一行上限说明（`disabled` 换为禁用插画并隐藏上限行）。该层不接收指针事件——持有方的拖拽监听器负责 enter/leave 计数和接受与否的判定；遮罩只呈现状态。存在归属 pane 时，遮罩 portal 进该 pane 元素并裁切到其边界内；否则（单 pane 回退）portal 到 `document.body`、铺满全视口（与灯箱同样出于变换祖先的考虑）。
 
 ## 模型体验
 

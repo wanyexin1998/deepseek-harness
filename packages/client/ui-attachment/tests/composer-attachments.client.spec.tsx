@@ -65,7 +65,7 @@ function props(overrides: Partial<ComposerAttachmentsOwnerProps> = {}): Composer
 }
 
 describe('ComposerAttachments', () => {
-  it('accepts file drops anywhere on the document and keeps non-file drags native', () => {
+  it('accepts file drops anywhere on the document when no session pane wraps it (single-pane fallback), and keeps non-file drags native', () => {
     const onAddImages = vi.fn()
     const view = render(<ComposerAttachments {...props({
       onAddImages,
@@ -156,5 +156,177 @@ describe('ComposerAttachments', () => {
     expect(view.getByAltText('待发送图片')).toBeTruthy()
     fireEvent.click(view.getByTitle('查看原图'))
     expect(view.getByAltText('原图')).toBeTruthy()
+  })
+})
+
+// B2 audit (packages/client/ui-attachment/src/client/ComposerAttachments.tsx):
+// split view mounts one instance per pane. These pin the pane-scoping fix —
+// a drop must reach only the pane it physically lands in, never a sibling
+// pane, and never a pane at all when it lands outside every one of them —
+// and the fix-round follow-up that keeps `preventDefault` firing everywhere
+// regardless of ownership (BLOCKING 1: an un-prevented file drag anywhere in
+// split view, e.g. the DragHandle between panes, made the browser navigate
+// to the file and destroy both panes' state).
+describe('ComposerAttachments pane scoping (split view, B2)', () => {
+  const panes: HTMLElement[] = []
+
+  function pane(id: string): HTMLElement {
+    const el = document.createElement('div')
+    el.setAttribute('data-session-pane', id)
+    document.body.appendChild(el)
+    panes.push(el)
+    return el
+  }
+
+  // The panes above are appended straight to document.body outside
+  // Testing Library's own container bookkeeping, so `cleanup()` (see the
+  // file-level afterEach) unmounts the React trees inside them but never
+  // removes the pane elements themselves — do that here so each test starts
+  // from a clean document.body.
+  afterEach(() => {
+    panes.splice(0).forEach((el) => { el.remove() })
+  })
+
+  it('drops inside one pane reach only that pane, and its overlay stays inside it', () => {
+    const paneA = pane('a')
+    const paneB = pane('b')
+    const onAddImagesA = vi.fn()
+    const onAddImagesB = vi.fn()
+    render(<ComposerAttachments {...props({ onAddImages: onAddImagesA })} />, { container: paneA })
+    render(<ComposerAttachments {...props({ onAddImages: onAddImagesB })} />, { container: paneB })
+
+    const image = attachment('pane-a-drop').file
+    const dataTransfer = { types: ['Files'], files: [image], dropEffect: 'none' }
+
+    // Fire on the pane element itself (a real drop surface), not the
+    // hidden `[data-dsh-attachments-pane-anchor]` span — that anchor exists
+    // only for `closest()` resolution and can never be a real event target.
+    fireEvent.dragEnter(paneA, { dataTransfer })
+    expect(paneA.querySelector('[role="status"]')).toBeTruthy()
+    expect(paneB.querySelector('[role="status"]')).toBeNull()
+
+    fireEvent.dragOver(paneA, { dataTransfer })
+    fireEvent.drop(paneA, { dataTransfer })
+
+    expect(onAddImagesA).toHaveBeenCalledWith([image])
+    expect(onAddImagesB).not.toHaveBeenCalled()
+    expect(paneA.querySelector('[role="status"]')).toBeNull()
+  })
+
+  it('a drop outside every pane reaches neither pane, and still suppresses browser navigation', () => {
+    const paneA = pane('a')
+    const paneB = pane('b')
+    const onAddImagesA = vi.fn()
+    const onAddImagesB = vi.fn()
+    render(<ComposerAttachments {...props({ onAddImages: onAddImagesA })} />, { container: paneA })
+    render(<ComposerAttachments {...props({ onAddImages: onAddImagesB })} />, { container: paneB })
+
+    const image = attachment('outside-both-panes').file
+    const dataTransfer = { types: ['Files'], files: [image], dropEffect: 'none' }
+    // `.toBe(false)` is fireEvent's signal that `preventDefault()` ran.
+    // Before the fix-round, a non-owning instance skipped preventDefault
+    // entirely for an event outside its own pane, so with every mounted
+    // instance non-owning here, nothing prevented the default and the
+    // browser would navigate to the dropped file.
+    expect(fireEvent.dragOver(document.body, { dataTransfer })).toBe(false)
+    expect(fireEvent.drop(document.body, { dataTransfer })).toBe(false)
+
+    expect(onAddImagesA).not.toHaveBeenCalled()
+    expect(onAddImagesB).not.toHaveBeenCalled()
+  })
+
+  it('a full-viewport-exit reset clears every pane’s overlay regardless of ownership', () => {
+    const paneA = pane('a')
+    const paneB = pane('b')
+    render(<ComposerAttachments {...props()} />, { container: paneA })
+    render(<ComposerAttachments {...props()} />, { container: paneB })
+
+    const image = attachment('viewport-exit-reset').file
+    const dataTransfer = { types: ['Files'], files: [image], dropEffect: 'none' }
+
+    fireEvent.dragEnter(paneA, { dataTransfer })
+    fireEvent.dragEnter(paneB, { dataTransfer })
+    expect(paneA.querySelector('[role="status"]')).toBeTruthy()
+    expect(paneB.querySelector('[role="status"]')).toBeTruthy()
+
+    // Simulate the drag leaving the browser window entirely — target is
+    // document.body with out-of-viewport coordinates, exactly like the
+    // single-pane "clears an aborted drag" test above. Neither pane
+    // contains document.body, so this is the case a naive `owns()` gate on
+    // the reset would break: an OS-sourced file drag never fires `dragend`
+    // (no in-document source node), so this viewport-exit check is the
+    // only working reset for it, and it must run for every mounted
+    // instance or a non-owning pane's overlay would stay stuck forever.
+    const leftViewport = new Event('dragleave', { bubbles: true, cancelable: true })
+    Object.defineProperties(leftViewport, {
+      dataTransfer: { value: dataTransfer },
+      clientX: { value: -1 },
+      clientY: { value: 5 },
+    })
+    fireEvent(document.body, leftViewport)
+
+    expect(paneA.querySelector('[role="status"]')).toBeNull()
+    expect(paneB.querySelector('[role="status"]')).toBeNull()
+  })
+
+  it('entering then leaving pane A hides its own overlay without touching pane B', () => {
+    const paneA = pane('a')
+    const paneB = pane('b')
+    render(<ComposerAttachments {...props()} />, { container: paneA })
+    render(<ComposerAttachments {...props()} />, { container: paneB })
+
+    const image = attachment('enter-then-leave').file
+    const dataTransfer = { types: ['Files'], files: [image], dropEffect: 'none' }
+
+    fireEvent.dragEnter(paneA, { dataTransfer })
+    expect(paneA.querySelector('[role="status"]')).toBeTruthy()
+    expect(paneB.querySelector('[role="status"]')).toBeNull()
+
+    fireEvent.dragLeave(paneA, { dataTransfer, clientX: 5, clientY: 5 })
+    expect(paneA.querySelector('[role="status"]')).toBeNull()
+    expect(paneB.querySelector('[role="status"]')).toBeNull()
+  })
+
+  it('dragging from over pane A to over pane B swaps which pane shows the overlay', () => {
+    const paneA = pane('a')
+    const paneB = pane('b')
+    render(<ComposerAttachments {...props()} />, { container: paneA })
+    render(<ComposerAttachments {...props()} />, { container: paneB })
+
+    const image = attachment('a-to-b').file
+    const dataTransfer = { types: ['Files'], files: [image], dropEffect: 'none' }
+
+    fireEvent.dragEnter(paneA, { dataTransfer })
+    expect(paneA.querySelector('[role="status"]')).toBeTruthy()
+    expect(paneB.querySelector('[role="status"]')).toBeNull()
+
+    // A real cross-pane drag fires dragleave on the pane being left before
+    // dragenter on the one being entered.
+    fireEvent.dragLeave(paneA, { dataTransfer, clientX: 5, clientY: 5 })
+    fireEvent.dragEnter(paneB, { dataTransfer })
+
+    expect(paneA.querySelector('[role="status"]')).toBeNull()
+    expect(paneB.querySelector('[role="status"]')).toBeTruthy()
+  })
+
+  it('a non-owning pane never overwrites the owning pane’s dropEffect', () => {
+    const paneA = pane('a')
+    const paneB = pane('b')
+    // B can't accept drops; if its handler ran unguarded it would write
+    // 'none' after A's handler already wrote 'copy' for the same event
+    // (both instances' listeners sit on the same `document` and receive
+    // the identical dispatched event/dataTransfer pair).
+    render(<ComposerAttachments {...props({ canAcceptDrop: true })} />, { container: paneA })
+    render(<ComposerAttachments {...props({ canAcceptDrop: false })} />, { container: paneB })
+
+    const image = attachment('drop-effect-non-interference').file
+    const dataTransfer = { types: ['Files'], files: [image], dropEffect: 'none' }
+    // This assertion only works because the test harness passes a plain
+    // mutable object as `dataTransfer` (not a real, DnD-session-backed
+    // `DataTransfer`), so a write from either instance's handler persists
+    // on the same object fireEvent dispatched — jsdom's real `DataTransfer`
+    // does not persist `dropEffect` writes outside an actual drag session.
+    fireEvent.dragOver(paneA, { dataTransfer })
+    expect(dataTransfer.dropEffect).toBe('copy')
   })
 })

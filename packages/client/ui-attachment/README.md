@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-Dynamic attachment presentation plugin for the conversation UI. It waits for the conversation package's `conversation.input.attachments` and `conversation.message.images` declarations through `ctx.slots.inject`, then registers the composer draft-image rail, document drop target, chat-history image gallery, and original-image lightbox. The conversation slot owner supplies attachment data, image loading, callbacks, and its namespace translator; presentation components remain pure props and are not exported from the package entry.
+Dynamic attachment presentation plugin for the conversation UI. It waits for the conversation package's `conversation.input.attachments` and `conversation.message.images` declarations through `ctx.slots.inject`, then registers the composer draft-image rail, drop target, chat-history image gallery, and original-image lightbox. The conversation slot owner supplies attachment data, image loading, callbacks, and its namespace translator; presentation components remain pure props and are not exported from the package entry.
 
 ## Attachment rail
 
@@ -12,9 +12,11 @@ Dynamic attachment presentation plugin for the conversation UI. It waits for the
 
 `MessageImage` renders one durable history image, loading a session-authorized URL through the owner's `ImageLoader`; a failed load renders an explicit retry control, and a settled load answers a single click by opening `ImageLightbox` (clicks during loading are ignored). Sizing follows DeepSeek Chat: a message's lone image (`variant="single"`) renders at 240px on its longer edge with the displayed aspect ratio clamped to [0.25, 4] — the overflow is cropped by `object-fit: cover`, anchored to the top of very tall images and the left of very wide ones — and never upscales past its natural size; an image among several (`variant="tile"`) is a fixed 64px square. `ImageGallery` wraps a message's images in one aligned wrapping flex group (`end` for user messages, `start` for assistant messages), picks the variant from the image count, and renders nothing for an empty list. `ImageLightbox` is a document-level modal preview over the shared dialog mask (`--dsw-alias-bg-mask-1` + `--dsw-mask-blur`, painted on its own layer so the blur never touches the previewed image) that closes on Escape, a mask press, or its close control, and restores focus to its opener on unmount.
 
-## Drop overlay
+## Drop target and overlay
 
-`DropOverlay` is the full-viewport invitation shown while a file drag is over the page: illustration, title, and a limits line while drops are accepted (`disabled` swaps the blocked illustration and hides the limits line). The layer is pointer-inert — the owner's document-level drag listeners keep the enter/leave count and decide accept/reject; the overlay only shows state. It portals to the body like the lightbox.
+`ComposerAttachments` resolves the `[data-session-pane]` ancestor of its own always-rendered `data-dsh-attachments-pane-anchor` anchor (an internal implementation detail, not a public contract) to find which pane, if any, it belongs to. Split view mounts one `ComposerAttachments` per pane, so this scoping keeps a drop from reaching a sibling pane's draft: intake (the drag-enter/leave count, `onAddImages`) and the overlay are gated to events that land inside the instance's own pane. A composer with no pane ancestor — today, the single-pane presentation — falls back to the original whole-document behavior. Regardless of pane ownership, though, `dragover`/`drop` always call `preventDefault()` for a file drag so the browser's default navigate-to-file action stays suppressed everywhere in the document, including the space between panes; only the owning instance reacts beyond that.
+
+`DropOverlay` is the invitation shown while a file drag is over the page: illustration, title, and a limits line while drops are accepted (`disabled` swaps the blocked illustration and hides the limits line). The layer is pointer-inert — the owner's drag listeners keep the enter/leave count and decide accept/reject; the overlay only shows state. It portals into the owner's resolved pane element and clips to that pane's bounds when one exists, or to `document.body` full-viewport for the single-pane fallback (same transformed-ancestor reasoning as the lightbox).
 
 ## Model Experience
 
