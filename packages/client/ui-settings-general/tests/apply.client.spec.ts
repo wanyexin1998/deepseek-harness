@@ -25,12 +25,19 @@ const SEATS = [
   ['settings.section', GeneralSection],
 ] as const
 
+/** Minimal ctx.layout fake: only the surface shellInjected's wiring touches. */
+function fakeLayout() {
+  return { attachSettingsOpener: vi.fn() }
+}
+
 async function bench(isLoopback = true) {
   const ctx = new Context()
   await ctx.plugin(SlotRegistry).await()
   const locale = new LocaleRuntime(ctx)
   locale.setLocale('zh')
   ctx.provide('locale', locale)
+  const layout = fakeLayout()
+  ctx.provide('layout', layout as never)
   const settingsDescribe = vi.fn(() => Promise.resolve({
     ok: true as const,
     value: {
@@ -52,7 +59,7 @@ async function bench(isLoopback = true) {
     reconnect: () => {},
   } as never)
   await ctx.plugin({ inject: [...settingsInject], apply: settingsApply }).await()
-  return { ctx, slots: ctx.get('slots') as SlotRegistry, locale, settingsDescribe, settingsOpenDocument }
+  return { ctx, slots: ctx.get('slots') as SlotRegistry, locale, layout, settingsDescribe, settingsOpenDocument }
 }
 
 /** Declare the shell's six child slots the way ui-settings' entry does. */
@@ -79,7 +86,7 @@ function generalEntry(slots: SlotRegistry) {
 
 describe('ui-settings-general apply', () => {
   it('declares the services it uses', () => {
-    expect(inject).toEqual(['slots', 'locale', 'connection', 'remote', 'remote.settings', 'settingsScope'])
+    expect(inject).toEqual(['slots', 'locale', 'connection', 'remote', 'remote.settings', 'settingsScope', 'layout'])
   })
 
   it('fills all five seats for declarations before or after apply', async () => {
@@ -215,4 +222,10 @@ describe('ui-settings-general apply', () => {
     for (const [name] of SEATS) expect(b.slots.entries(name)).toHaveLength(0)
     expect(b.slots.spec('settings.general.item')).toBeUndefined()
   })
+
+  // The sidebar.settings registration itself (SettingsRoot, its store, and
+  // the ctx.layout.attachSettingsOpener wiring) is shell.client.spec.ts's
+  // territory, not this file's five-seats-and-dictionaries scope; the
+  // `layout` fake above exists only so the `inject` array's new `layout`
+  // requirement does not block these pre-existing tests from activating.
 })

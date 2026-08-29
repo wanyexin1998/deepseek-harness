@@ -30,6 +30,9 @@
       "path": "../store"
     },
     {
+      "path": "../ui-layout"
+    },
+    {
       "path": "../ui-settings"
     },
     {

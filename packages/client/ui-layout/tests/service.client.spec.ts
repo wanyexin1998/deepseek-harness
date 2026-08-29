@@ -50,3 +50,33 @@ describe('LayoutController', () => {
     expect(fresh.toggleSidebar).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('LayoutController Settings opener', () => {
+  it('forwards openSettings to the attached opener', () => {
+    const service = new LayoutController()
+    const opener = vi.fn()
+    service.attachSettingsOpener(opener)
+
+    service.openSettings()
+
+    expect(opener).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails soft (no throw, no-op) before a Settings opener is attached', () => {
+    const service = new LayoutController()
+    expect(() => { service.openSettings() }).not.toThrow()
+  })
+
+  it('re-attach overwrites the stale opener (Settings shell re-register)', () => {
+    const service = new LayoutController()
+    const stale = vi.fn()
+    const fresh = vi.fn()
+    service.attachSettingsOpener(stale)
+    service.attachSettingsOpener(fresh)
+
+    service.openSettings()
+
+    expect(stale).not.toHaveBeenCalled()
+    expect(fresh).toHaveBeenCalledTimes(1)
+  })
+})
