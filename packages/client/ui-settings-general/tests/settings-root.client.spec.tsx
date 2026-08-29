@@ -1,14 +1,22 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { SettingsRootComponentProps } from '../src/client/shell-contract.ts'
 import { SettingsRoot } from '../src/client/SettingsRoot.tsx'
+import { createSettingsShellStore } from '../src/client/stores.ts'
 
 afterEach(cleanup)
 
 type Row = { id: string; order: number; label: string }
 type Step = { id: string; order: number }
+
+/** Test-local selector hook over a framework-neutral store instance (mirrors
+ * ui-layout's own app-frame.client.spec.tsx hookOf — the test-sanctioned
+ * engine path: createSettingsShellStore().create(), wrapped for useStore). */
+function hookOf<T>(inst: { subscribe: (fn: () => void) => () => void; getSnapshot: () => T }) {
+  return function useSelector<S>(sel: (s: T) => S): S { return sel(useSyncExternalStore(inst.subscribe, inst.getSnapshot)) }
+}
 
 /** Slot-content stand-ins: the shell renders whatever the seats contribute. */
 const SEAT_CONTENT: Record<string, string> = {
@@ -49,6 +57,10 @@ function mount({
       byId: { 'active-session': { blank: false } },
     })) as never
   const unusedHook = (() => { throw new Error('unused by SettingsRoot') }) as never
+  // Real store instance (test-sanctioned engine path — see hookOf above):
+  // exposed so tests can drive `open` the same way ctx.layout.openSettings()
+  // eventually does (through the bound action, not a local setState).
+  const store = createSettingsShellStore().create()
   const props: SettingsRootComponentProps = {
     useSessions,
     useWorkspaces: unusedHook,
@@ -64,6 +76,8 @@ function mount({
       return select(current)
     },
     renderSlot,
+    useStore: hookOf(store),
+    actions: store.actions,
   }
   const view = render(<SettingsRoot {...props} />)
   const bump = (next: Row[]) => {
@@ -72,7 +86,7 @@ function mount({
       for (const fn of [...listeners]) fn()
     })
   }
-  return { view, renderSlot, bump, listeners }
+  return { view, renderSlot, bump, listeners, store }
 }
 
 function openPanel() {
@@ -94,6 +108,32 @@ describe('SettingsRoot trigger', () => {
   it('hands the rail state to the trigger seat', () => {
     const { renderSlot } = mount({ wide: false })
     expect(renderSlot).toHaveBeenCalledWith('settings.trigger', { wide: false })
+  })
+})
+
+describe('SettingsRoot external open (ctx.layout.openSettings seam)', () => {
+  // apply.client.spec.ts asserts the wiring itself (shellInjected hands
+  // actions.open to ctx.layout.attachSettingsOpener); here we assert what
+  // calling that SAME bound action does to the rendered shell — i.e. what
+  // ctx.layout.openSettings() ultimately produces once wired end to end.
+  it('opens the panel when the store\'s open action fires externally (no trigger click)', () => {
+    const { store } = mount()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    act(() => { store.actions.open() })
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Settings', expanded: true })).toBeTruthy()
+  })
+
+  it('is idempotent when already open: a second external open() does not remount the panel or re-run focus-on-open', () => {
+    const { store } = mount()
+    act(() => { store.actions.open() })
+    const dialog = screen.getByRole('dialog')
+    const closeButton = screen.getByRole('button', { name: 'Close' })
+    closeButton.blur() // move focus off the close button so a remount would be observable
+    act(() => { store.actions.open() })
+    expect(screen.getByRole('dialog')).toBe(dialog) // same node: no unmount/remount
+    expect(document.activeElement).not.toBe(closeButton) // focus-on-open effect did not re-fire
+    expect(store.getSnapshot()).toEqual({ open: true })
   })
 })
 

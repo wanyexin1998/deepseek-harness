@@ -17,8 +17,8 @@ export type PanelActions = BoundActions<ReturnType<typeof createLayoutStore>>
 /**
  * The outward layout face (`ctx.layout`): the panel transitions other
  * plugins may trigger — and exactly what a test fake must supply. The
- * attachPanels wiring hook stays on the concrete class (root-entry assembly
- * only).
+ * attachPanels/attachSettingsOpener wiring hooks stay on the concrete class
+ * (assembly-only; see LayoutController).
  */
 export interface ILayout {
   /** Toggle the sidebar panel (closed ⟷ contract default width). */
@@ -27,11 +27,20 @@ export interface ILayout {
   openDetails(): void
   /** Close the details panel. */
   closeDetails(): void
+  /**
+   * Request the Settings surface open (no-op when already open — same
+   * outward contract as openDetails). Settings is not panel geometry AppFrame
+   * owns, so unlike the three verbs above this one is fail-soft rather than a
+   * boot-order invariant: see LayoutController.openSettings's doc comment for
+   * why a missing opener degrades to a no-op instead of throwing.
+   */
+  openSettings(): void
 }
 
 /** Cross-plugin panel-action face (ctx.layout). */
 export class LayoutController implements ILayout {
   #panels: PanelActions | undefined
+  #settingsOpener: (() => void) | undefined
 
   /**
    * Adopt the root entry's bound store actions. Called from the root
@@ -42,6 +51,21 @@ export class LayoutController implements ILayout {
    */
   attachPanels(actions: PanelActions): void {
     this.#panels = actions
+  }
+
+  /**
+   * Adopt the Settings shell's own open trigger. The modal is not part of
+   * AppFrame's panel-geometry store (it belongs to a downstream package,
+   * ui-settings-general, occupying the `sidebar.settings` seat) — so this is
+   * a second, independent attach point rather than a PanelActions member.
+   * Same sanctioned-assembly-side-effect shape as attachPanels, just called
+   * from that package's OWN slot registration's inject hook instead of the
+   * root entry's (see its shellInjected wiring for the call site); on
+   * re-register the fresh opener overwrites the stale one, same as attachPanels.
+   * @param opener - bound "open" action of the Settings shell's own store instance.
+   */
+  attachSettingsOpener(opener: () => void): void {
+    this.#settingsOpener = opener
   }
 
   /** Toggle the sidebar panel (closed ⟷ contract default width). */
@@ -57,6 +81,19 @@ export class LayoutController implements ILayout {
   /** Close the details panel. */
   closeDetails(): void {
     this.#require().closeDetails()
+  }
+
+  /**
+   * Request the Settings surface open; forwards to the attached opener.
+   * Deliberately fail-soft (no throw) unlike #require() below: the three
+   * panel verbs are wired by THIS package's own root entry, so an unwired
+   * call is a genuine boot-order bug — but the Settings opener is wired by a
+   * separate, independently-loadable plugin (ui-settings-general), and a
+   * deployment without it is a legitimate configuration, not a broken one.
+   * A caller with no opener attached yet simply gets no visible effect.
+   */
+  openSettings(): void {
+    this.#settingsOpener?.()
   }
 
   #require(): PanelActions {

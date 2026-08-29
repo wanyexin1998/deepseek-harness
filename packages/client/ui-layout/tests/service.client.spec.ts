@@ -2,7 +2,10 @@
  * LayoutController behavior: the cross-plugin panel-action face. Geometry
  * lives in the entry store (layout-store.spec.ts) — here we assert the
  * delegation contract: attachPanels wiring, the three actions forwarding, the
- * unwired fail-loud, and re-attach overwriting a stale action set.
+ * unwired fail-loud, and re-attach overwriting a stale action set. The
+ * Settings opener (attachSettingsOpener/openSettings) gets its own group
+ * below: same delegation and re-attach shape, but fail-SOFT when unwired
+ * (see openSettings's own doc comment for why).
  */
 import { describe, expect, it, vi } from 'vitest'
 import { LayoutController } from '@deepseek-ai/dsh-client-ui-layout/src/client/service.ts'
@@ -54,5 +57,35 @@ describe('LayoutController', () => {
 
     expect(stale.toggleSidebar).not.toHaveBeenCalled()
     expect(fresh.toggleSidebar).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('LayoutController Settings opener', () => {
+  it('forwards openSettings to the attached opener', () => {
+    const service = new LayoutController()
+    const opener = vi.fn()
+    service.attachSettingsOpener(opener)
+
+    service.openSettings()
+
+    expect(opener).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails soft (no throw, no-op) before a Settings opener is attached', () => {
+    const service = new LayoutController()
+    expect(() => { service.openSettings() }).not.toThrow()
+  })
+
+  it('re-attach overwrites the stale opener (Settings shell re-register)', () => {
+    const service = new LayoutController()
+    const stale = vi.fn()
+    const fresh = vi.fn()
+    service.attachSettingsOpener(stale)
+    service.attachSettingsOpener(fresh)
+
+    service.openSettings()
+
+    expect(stale).not.toHaveBeenCalled()
+    expect(fresh).toHaveBeenCalledTimes(1)
   })
 })

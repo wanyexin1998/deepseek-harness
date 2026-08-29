@@ -6,6 +6,18 @@ import { apply as settingsApply, inject as settingsInject } from '@deepseek-ai/d
 import { apply, inject } from '../src/client/index.ts'
 import type { SettingsRootInjected } from '../src/client/shell-contract.ts'
 import { SettingsRoot } from '../src/client/SettingsRoot.tsx'
+import { createSettingsShellStore, type SettingsShellBoundActions } from '../src/client/stores.ts'
+
+/** Minimal ctx.layout fake: only the surface shellInjected's wiring touches. */
+function fakeLayout() {
+  return { attachSettingsOpener: vi.fn() }
+}
+
+/** Fake bound actions standing in for the real store's — enough for
+ * injectedOf's callers, which only read the returned `hooks` compartment. */
+function fakeActions(): SettingsShellBoundActions {
+  return { open: vi.fn(), close: vi.fn() }
+}
 
 async function bench() {
   const ctx = new Context()
@@ -23,8 +35,10 @@ async function bench() {
     isLoopback: false,
   } as never)
   ctx.provide('remote', { $on: () => () => {} } as never)
+  const layout = fakeLayout()
+  ctx.provide('layout', layout as never)
   await ctx.plugin({ inject: [...settingsInject], apply: settingsApply }).await()
-  return { ctx, slots: ctx.get('slots') as SlotRegistry }
+  return { ctx, slots: ctx.get('slots') as SlotRegistry, layout }
 }
 
 function declare(slots: SlotRegistry): () => void {
@@ -36,7 +50,7 @@ function declare(slots: SlotRegistry): () => void {
 
 function injectedOf(slots: SlotRegistry): SettingsRootInjected {
   const entry = slots.entries('sidebar.settings')[0]!
-  return (entry.inject as () => SettingsRootInjected)()
+  return (entry.inject as (actions: SettingsShellBoundActions) => SettingsRootInjected)(fakeActions())
 }
 
 /** The shell's child declarations (chrome, actions, sections, and onboarding overlays). */
@@ -51,7 +65,7 @@ const CHILD_SPECS = {
 
 describe('ui-settings apply', () => {
   it('declares only the slot registry (a pure composition face, no locale)', () => {
-    expect(inject).toEqual(['slots', 'locale', 'connection', 'settingsScope'])
+    expect(inject).toEqual(['slots', 'locale', 'connection', 'settingsScope', 'layout'])
   })
 
   it('registers the shell and declares every child slot, before or after the declaration', async () => {
@@ -71,6 +85,34 @@ describe('ui-settings apply', () => {
     expect(after.slots.entries('sidebar.settings')[0]!.component).toBe(SettingsRoot)
     // The self-inflicted ledger notifications hit the duplicate guard.
     expect(after.slots.entries('sidebar.settings')).toHaveLength(1)
+  })
+
+  it('seats SettingsRoot on its own store (open state, closed at init)', async () => {
+    const b = await bench()
+    declare(b.slots)
+    await b.ctx.plugin({ inject: [...inject], apply }).await()
+    const entry = b.slots.entries('sidebar.settings')[0]!
+    // Exclusive store: the framework normalizes the declared factory to its
+    // called handle (same shape as ui-layout's own root registration).
+    const store = entry.store as ReturnType<typeof createSettingsShellStore>
+    expect(store.create().getSnapshot()).toEqual({ open: false })
+  })
+
+  it('wires the store\'s open action into ctx.layout.attachSettingsOpener (the openSettings seam)', async () => {
+    const b = await bench()
+    declare(b.slots)
+    await b.ctx.plugin({ inject: [...inject], apply }).await()
+    const entry = b.slots.entries('sidebar.settings')[0]!
+    const actions = fakeActions()
+    const injectFn = entry.inject as unknown as (actions: SettingsShellBoundActions) => unknown
+    injectFn(actions)
+    expect(b.layout.attachSettingsOpener).toHaveBeenCalledWith(actions.open)
+    // ctx.layout.openSettings() forwards to exactly this attached action —
+    // the behavioral "does it open the panel" side of that is
+    // settings-root.client.spec.tsx's territory (against the real store).
+    const attachedOpener = b.layout.attachSettingsOpener.mock.calls[0]![0] as () => void
+    attachedOpener()
+    expect(actions.open).toHaveBeenCalledTimes(1)
   })
 
   it('projects the section ledger into ordered nav rows with option defaults', async () => {

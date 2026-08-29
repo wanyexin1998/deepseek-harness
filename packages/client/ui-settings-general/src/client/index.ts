@@ -16,6 +16,10 @@ import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 // Type-only: pulls ctx.locale into this program.
 import type {} from '@deepseek-ai/dsh-client-locale/client'
+// Type-only: pulls ctx.layout's Context merge, plus the concrete class this
+// plugin downcasts to for attachSettingsOpener (not part of the narrower
+// ILayout face — see shellInjected below).
+import type { LayoutController } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {
   SettingsOnboardingStep, SettingsRootInjected, SettingsSectionRow,
 } from './shell-contract.ts'
@@ -25,6 +29,7 @@ import { GeneralSection } from './GeneralSection.tsx'
 import { SettingsDocumentAction } from './SettingsDocumentAction.tsx'
 import type { SettingsDocumentActionInjected } from './SettingsDocumentAction.tsx'
 import { SettingsDocumentStore } from './settings-document-store.ts'
+import { createSettingsShellStore, type SettingsShellBoundActions } from './stores.ts'
 import { en, zh, type SettingsKey } from './locales.ts'
 
 export type {
@@ -52,8 +57,12 @@ const NS = 'settings'
  * Required services (cordis fiber inject). The target slots are declared by
  * ui-settings' apply, whose activation order relative to this one is NOT
  * constrained; registrations depend on their slots through `slots.inject()`.
+ * `layout` backs the shell's own store→ctx.layout wiring (shellInjected
+ * below, mirroring ui-sidebar's own declared use of `layout` for
+ * toggleSidebar) — required, not optional, the same way ui-sidebar requires
+ * it: this package's OWN plugin only activates once it is present.
  */
-export const inject = ['slots', 'locale', 'connection', 'settingsScope']
+export const inject = ['slots', 'locale', 'connection', 'settingsScope', 'layout']
 
 /**
  * Register the `settings` dictionaries, the chrome content, and the General
@@ -90,54 +99,68 @@ export function apply(ctx: ClientContext): void {
   let rows: readonly SettingsSectionRow[] = []
   let onboardingVersion = -1
   let onboardingSteps: readonly SettingsOnboardingStep[] = []
-  const shellInjected = (): SettingsRootInjected => ({
-    hooks: {
-      sections: {
-        getSnapshot: () => {
-          const version = ctx.slots.getVersion('settings.section')
-          const revision = ctx.locale.getSnapshot().revision
-          if (version !== rowsVersion || revision !== rowsRevision) {
-            rowsVersion = version
-            rowsRevision = revision
-            rows = ctx.slots.entries('settings.section')
-              .map(e => ({
-                /* v8 ignore next -- list-slot registration requires id (SlotCore rejects an entry without one) */
-                id: e.options.id ?? '',
-                order: e.options.order ?? 0,
-                label: resolveSlotLabel(e.options.label) ?? '',
-              }))
-              .sort((a, b) => a.order - b.order)
-          }
-          return rows
+  // The hook's only side effect connects the shell's own store to
+  // ctx.layout — the same sanctioned-assembly-side-effect shape as
+  // ui-layout's own AppFrame inject hook (attachPanels), just calling the
+  // Settings-specific attach point instead: this package sits downstream of
+  // ui-layout (via ui-sidebar), so ctx.layout is guaranteed live by the time
+  // this plugin activates (see `inject` above), but attachSettingsOpener is
+  // deliberately NOT on the narrower ILayout other plugins consume — hence
+  // the cast. The call is optional: a replacement provider that implements
+  // only the documented ILayout satisfies inject: ['layout'] and must not
+  // crash this seat at first render — openSettings then stays a soft no-op
+  // on that provider, mirroring the opener's own fail-soft contract.
+  const shellInjected = (actions: SettingsShellBoundActions): SettingsRootInjected => {
+    (ctx.layout as Partial<LayoutController>).attachSettingsOpener?.(actions.open)
+    return {
+      hooks: {
+        sections: {
+          getSnapshot: () => {
+            const version = ctx.slots.getVersion('settings.section')
+            const revision = ctx.locale.getSnapshot().revision
+            if (version !== rowsVersion || revision !== rowsRevision) {
+              rowsVersion = version
+              rowsRevision = revision
+              rows = ctx.slots.entries('settings.section')
+                .map(e => ({
+                  /* v8 ignore next -- list-slot registration requires id (SlotCore rejects an entry without one) */
+                  id: e.options.id ?? '',
+                  order: e.options.order ?? 0,
+                  label: resolveSlotLabel(e.options.label) ?? '',
+                }))
+                .sort((a, b) => a.order - b.order)
+            }
+            return rows
+          },
+          subscribe: (listener) => {
+            const offLedger = ctx.slots.subscribe('settings.section', listener)
+            const offLocale = ctx.locale.subscribe(listener)
+            return () => {
+              offLedger()
+              offLocale()
+            }
+          },
         },
-        subscribe: (listener) => {
-          const offLedger = ctx.slots.subscribe('settings.section', listener)
-          const offLocale = ctx.locale.subscribe(listener)
-          return () => {
-            offLedger()
-            offLocale()
-          }
+        onboardingSteps: {
+          getSnapshot: () => {
+            const version = ctx.slots.getVersion('settings.onboarding')
+            if (version !== onboardingVersion) {
+              onboardingVersion = version
+              onboardingSteps = ctx.slots.entries('settings.onboarding')
+                .map(e => ({
+                  /* v8 ignore next -- list-slot registration requires id */
+                  id: e.options.id ?? '',
+                  order: e.options.order ?? 0,
+                }))
+                .sort((a, b) => a.order - b.order)
+            }
+            return onboardingSteps
+          },
+          subscribe: listener => ctx.slots.subscribe('settings.onboarding', listener),
         },
       },
-      onboardingSteps: {
-        getSnapshot: () => {
-          const version = ctx.slots.getVersion('settings.onboarding')
-          if (version !== onboardingVersion) {
-            onboardingVersion = version
-            onboardingSteps = ctx.slots.entries('settings.onboarding')
-              .map(e => ({
-                /* v8 ignore next -- list-slot registration requires id */
-                id: e.options.id ?? '',
-                order: e.options.order ?? 0,
-              }))
-              .sort((a, b) => a.order - b.order)
-          }
-          return onboardingSteps
-        },
-        subscribe: listener => ctx.slots.subscribe('settings.onboarding', listener),
-      },
-    },
-  })
+    }
+  }
   ctx.slots.inject('sidebar.settings', () => ctx.slots.register({
     name: 'sidebar.settings',
     children: {
@@ -148,6 +171,10 @@ export function apply(ctx: ClientContext): void {
       'settings.section': { kind: 'list', scope: 'root' },
       'settings.onboarding': { kind: 'list', scope: 'root' },
     },
+    // Exclusive store: the factory itself — the framework instantiates per
+    // entry and delivers useStore/actions to SettingsRoot as standard props
+    // (mirrors ui-layout's own root registration's `store` seat).
+    store: createSettingsShellStore,
     inject: shellInjected,
   }, SettingsRoot))
 

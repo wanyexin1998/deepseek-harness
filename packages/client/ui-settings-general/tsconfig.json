@@ -21,6 +21,9 @@
       "path": "../runtime"
     },
     {
+      "path": "../ui-layout"
+    },
+    {
       "path": "../ui-settings"
     },
     {
