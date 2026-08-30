@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-08-30-windows-plugin-shell-quoting.md
-2026-08-30-windows-plugin-shell-quoting.md: 495ea2a4d961b42f4fe571bbc22cf7f0c2d39f55
-2026-08-30-windows-plugin-shell-quoting.zh.md: c62b637870068d4b488d90004dcede92c926505a
+2026-08-30-windows-plugin-shell-quoting.md: 544954e7441c1d1bc05e8f36a57e65e6d1e21fd6
+2026-08-30-windows-plugin-shell-quoting.zh.md: d5258624ff42590c828ab079dd2cf136992d7deb
