@@ -23,7 +23,7 @@ import { spawnSync } from 'node:child_process'
 import { delimiter } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { quoteArgForWindowsShell } from '../src/plugin.ts'
+import { buildPnpmArgs, findUnsafeWindowsShellArg, quoteArgForWindowsShell } from '../src/plugin.ts'
 
 const isWin32 = process.platform === 'win32'
 
@@ -35,6 +35,12 @@ const isWin32 = process.platform === 'win32'
  * needs caret-escaping even without whitespace, so there is no safe
  * unquoted fast path. Values here are cross-checked against the real
  * spawnSync round-trip below (see 'quote-verify' manual check in the PR).
+ * `a\"b` and `a\\"b` pin the CRT layer's backslash-doubling ($1$1 in
+ * quoteArgForWindowsShell) for both an odd and an even backslash run
+ * immediately before a quote — the only shape that exercises that doubling
+ * at all; without them the doubling is dead code by mutation testing (see
+ * the Agent Note). Values captured from a real run of the function, not
+ * hand-derived.
  */
 const cases: Array<[input: string, quoted: string]> = [
   ['', '^"^"'],
@@ -44,6 +50,8 @@ const cases: Array<[input: string, quoted: string]> = [
   ['a\\b', '^"a\\b^"'],
   ['a b\\', '^"a b\\\\^"'],
   ['a b\\\\', '^"a b\\\\\\\\^"'],
+  ['a\\"b', '^"a\\\\\\^"b^"'],
+  ['a\\\\"b', '^"a\\\\\\\\\\^"b^"'],
   ['a&b', '^"a^&b^"'],
   ['a|b', '^"a^|b^"'],
   ['a%PATH%b', '^"a^%PATH^%b^"'],
@@ -67,11 +75,19 @@ describe.skipIf(!isWin32)('spawnSync shell:true round-trip through a .cmd shim (
   // `pnpm` command name resolves and keeps the test host-independent.
   const envWithFixturesOnPath = { ...process.env, PATH: `${fixturesDir}${delimiter}${process.env.PATH ?? ''}` }
 
+  // Both the CRT layer (backslash-doubling) and the cmd.exe layer
+  // (caret-escaping) independently spawn cmd.exe + node.exe; under real gate
+  // contention that pair has been observed to take well over vitest's 5000ms
+  // default (up to ~11s), so each round-trip gets its own generous
+  // spawnSync-level timeout plus a matching per-test timeout, mirroring
+  // apps/cli/tests/source-launch.compat.spec.ts's execa `timeout: 25_000` /
+  // `it(..., 30_000)` pairing.
   function roundTrip(argv: readonly string[]): unknown {
     const result = spawnSync('echo-argv.cmd', argv.map(quoteArgForWindowsShell), {
       shell: true,
       encoding: 'utf8',
       env: envWithFixturesOnPath,
+      timeout: 25_000,
     })
     if (result.status !== 0) {
       throw new Error(`echo-argv.cmd exited ${String(result.status)}: ${result.stderr}`)
@@ -82,12 +98,16 @@ describe.skipIf(!isWin32)('spawnSync shell:true round-trip through a .cmd shim (
   it('recovers the original argv for the reported bug — a space inside a file: spec', () => {
     const argv = ['add', 'file:E:\\wyx_code\\Vibe coding\\wb-e2e\\downloads\\wanyexin1998-dsh-workbench-0.2.0-rc.1.tgz']
     expect(roundTrip(argv)).toEqual(argv)
-  })
+  }, 30_000)
 
   it('recovers embedded quotes, trailing backslash runs, and an empty argument', () => {
-    const argv = ['a"b', 'a\\b', 'a b\\', 'a b\\\\', '']
+    // 'a\\"b' and 'a\\\\"b' pin the CRT layer's backslash-doubling through a
+    // real cmd.exe + node.exe parse, independently of the pure-function table
+    // above (see its comment for why these two shapes are the only ones that
+    // exercise that doubling).
+    const argv = ['a"b', 'a\\b', 'a b\\', 'a b\\\\', 'a\\"b', 'a\\\\"b', '']
     expect(roundTrip(argv)).toEqual(argv)
-  })
+  }, 30_000)
 
   it('recovers cmd.exe metacharacters as literal text instead of acting on them', () => {
     // Equality with the exact original strings is the injection check: a
@@ -95,5 +115,54 @@ describe.skipIf(!isWin32)('spawnSync shell:true round-trip through a .cmd shim (
     // node.exe's argv parser sees, not just how it looks quoted.
     const argv = ['foo & echo INJECTED', 'bar | whoami', 'a%PATH%b', 'a^b', 'a<b>c', 'a(b)c', 'a!b']
     expect(roundTrip(argv)).toEqual(argv)
+  }, 30_000)
+})
+
+describe('findUnsafeWindowsShellArg', () => {
+  it('flags an argument mixing a literal quote with a cmd.exe operator — the closed regression', () => {
+    // Confirmed by hand against the echo-argv.cmd fixture above: quoting
+    // this string with quoteArgForWindowsShell and round-tripping it through
+    // a real spawnSync(..., { shell: true }) produces argv ["a\""] with
+    // MARKER_PWNED printed to stdout — the injected `echo` ran. The Agent
+    // Note additionally confirms this against corepack's pnpm.CMD IF/ELSE
+    // block and npm cmd-shim's compound %* line. The unquoted PRE-fix
+    // behavior at least kept this whole string as one literal argument, so
+    // quoting it as-is would be a regression, not just an unfixed gap —
+    // runPlugin rejects it outright instead.
+    expect(findUnsafeWindowsShellArg(['a"&echo MARKER_PWNED&b'])).toBe('a"&echo MARKER_PWNED&b')
+  })
+
+  it('flags a bare double quote with no operator, embedded newlines, and carriage returns', () => {
+    expect(findUnsafeWindowsShellArg(['a"b'])).toBe('a"b')
+    expect(findUnsafeWindowsShellArg(['a\nb'])).toBe('a\nb')
+    expect(findUnsafeWindowsShellArg(['a\rb'])).toBe('a\rb')
+  })
+
+  it('finds the first unsafe argument among otherwise-safe ones', () => {
+    expect(findUnsafeWindowsShellArg(['add', 'file:C:\\path with space\\pkg.tgz', 'a"b', 'later'])).toBe('a"b')
+  })
+
+  it('passes every argument through when none of them are unsafe', () => {
+    expect(findUnsafeWindowsShellArg(['add', 'file:C:\\path with space\\pkg.tgz', 'a\\b', 'a^b', 'a&b'])).toBeUndefined()
+  })
+})
+
+describe('buildPnpmArgs', () => {
+  // runPlugin itself has no unit coverage (it touches the filesystem and
+  // spawns pnpm), so this pure branch — which of the two spawnSync argv
+  // shapes runPlugin actually sends — is the only thing standing between a
+  // correct quoteArgForWindowsShell and it never being called. Both branches
+  // are asserted here, on whichever host this suite runs on, mirroring how
+  // apps/cli/tests/windows-shell.spec.ts pins both platform outcomes side by
+  // side rather than relying on process.platform.
+  const args = ['add', 'a b', 'a"b']
+
+  it('quotes every argument for cmd.exe on the win32 branch', () => {
+    expect(buildPnpmArgs(args, 'win32')).toEqual(args.map(quoteArgForWindowsShell))
+  })
+
+  it('passes every argument through untouched on every non-win32 branch', () => {
+    expect(buildPnpmArgs(args, 'linux')).toEqual(args)
+    expect(buildPnpmArgs(args, 'darwin')).toEqual(args)
   })
 })

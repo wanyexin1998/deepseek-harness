@@ -5,6 +5,7 @@
   ],
   "ignoreBinaries": [
     "bwrap",
+    "echo-argv.cmd",
     "icacls",
     "musl-gcc",
     "python3",
