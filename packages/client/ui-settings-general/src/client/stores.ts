@@ -28,6 +28,7 @@ export type SettingsShellBoundActions = BoundActions<ReturnType<typeof createSet
 type SettingsShellActions = {
   open: (draft: SettingsShellState) => void
   close: (draft: SettingsShellState) => void
+  toggle: (draft: SettingsShellState) => void
 }
 
 /**
@@ -35,6 +36,9 @@ type SettingsShellActions = {
  * already open — same outward contract as ui-layout's openDetails), so a
  * repeated external open request (ctx.layout.openSettings called twice) never
  * causes a second panel mount or re-triggers its focus-on-open effect.
+ * `toggle` flips the flag unconditionally and backs ctx.layout.toggleSettings
+ * (mirrors ui-layout's own toggleSidebar contract, applied to this store's
+ * one piece of state instead of panel geometry).
  * @returns the store handle (spec + type + identity + factory in one).
  */
 export function createSettingsShellStore(): EngineStoreHandle<SettingsShellState, SettingsShellActions> {
@@ -43,6 +47,7 @@ export function createSettingsShellStore(): EngineStoreHandle<SettingsShellState
     actions: {
       open: (d) => { if (!d.open) d.open = true },
       close: (d) => { d.open = false },
+      toggle: (d) => { d.open = !d.open },
     },
   })
   return handle

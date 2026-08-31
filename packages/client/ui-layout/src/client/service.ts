@@ -17,8 +17,8 @@ export type PanelActions = BoundActions<ReturnType<typeof createLayoutStore>>
 /**
  * The outward layout face (`ctx.layout`): the panel transitions other
  * plugins may trigger — and exactly what a test fake must supply. The
- * attachPanels/attachSettingsOpener wiring hooks stay on the concrete class
- * (assembly-only; see LayoutController).
+ * attachPanels/attachSettingsOpener/attachSettingsToggle wiring hooks stay on
+ * the concrete class (assembly-only; see LayoutController).
  */
 export interface ILayout {
   /** Toggle the sidebar panel (closed ⟷ contract default width). */
@@ -35,12 +35,21 @@ export interface ILayout {
    * why a missing opener degrades to a no-op instead of throwing.
    */
   openSettings(): void
+  /**
+   * Toggle the Settings surface open ⟷ closed (same open/close symmetry as
+   * toggleSidebar, applied to Settings instead of panel geometry). Same
+   * fail-soft contract as openSettings: see LayoutController.toggleSettings's
+   * doc comment for why a missing toggle degrades to a no-op instead of
+   * throwing.
+   */
+  toggleSettings(): void
 }
 
 /** Cross-plugin panel-action face (ctx.layout). */
 export class LayoutController implements ILayout {
   #panels: PanelActions | undefined
   #settingsOpener: (() => void) | undefined
+  #settingsToggle: (() => void) | undefined
 
   /**
    * Adopt the root entry's bound store actions. Called from the root
@@ -66,6 +75,22 @@ export class LayoutController implements ILayout {
    */
   attachSettingsOpener(opener: () => void): void {
     this.#settingsOpener = opener
+  }
+
+  /**
+   * Adopt the Settings shell's own toggle trigger. A second, independent
+   * field alongside attachSettingsOpener rather than folding into it:
+   * openSettings and toggleSettings are two distinct ILayout verbs (mirroring
+   * toggleSidebar sitting beside openDetails/closeDetails on the panel side),
+   * each needing its own bound action from the shell's store, and
+   * openSettings's own idempotent contract must stay independently reachable
+   * from a toggle call. Same sanctioned-assembly-side-effect shape as
+   * attachSettingsOpener, called from the same shellInjected wiring (see its
+   * call site); on re-register the fresh toggle overwrites the stale one.
+   * @param toggle - bound "toggle" action of the Settings shell's own store instance.
+   */
+  attachSettingsToggle(toggle: () => void): void {
+    this.#settingsToggle = toggle
   }
 
   /** Toggle the sidebar panel (closed ⟷ contract default width). */
@@ -94,6 +119,18 @@ export class LayoutController implements ILayout {
    */
   openSettings(): void {
     this.#settingsOpener?.()
+  }
+
+  /**
+   * Toggle the Settings surface open ⟷ closed; forwards to the attached
+   * toggle action. Deliberately fail-soft (no throw), same reasoning as
+   * openSettings: the toggle is wired by ui-settings-general, a separate,
+   * independently-loadable plugin, so an unwired call is a legitimate
+   * deployment shape, not a boot-order bug. A caller with no toggle attached
+   * yet simply gets no visible effect.
+   */
+  toggleSettings(): void {
+    this.#settingsToggle?.()
   }
 
   #require(): PanelActions {

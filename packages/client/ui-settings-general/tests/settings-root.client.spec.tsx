@@ -137,6 +137,30 @@ describe('SettingsRoot external open (ctx.layout.openSettings seam)', () => {
   })
 })
 
+describe('SettingsRoot external toggle (ctx.layout.toggleSettings seam)', () => {
+  // apply.client.spec.ts's toggle sibling test (shell.client.spec.ts) asserts
+  // the wiring itself (shellInjected hands actions.toggle to
+  // ctx.layout.attachSettingsToggle); here we assert what calling that SAME
+  // bound action does to the rendered shell in both directions — i.e. what
+  // ctx.layout.toggleSettings() ultimately produces once wired end to end.
+  it('opens the panel when the store\'s toggle action fires externally while closed', () => {
+    const { store } = mount()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    act(() => { store.actions.toggle() })
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Settings', expanded: true })).toBeTruthy()
+  })
+
+  it('closes the panel when the store\'s toggle action fires externally while open', () => {
+    const { store } = mount()
+    act(() => { store.actions.open() })
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    act(() => { store.actions.toggle() })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Settings', expanded: false })).toBeTruthy()
+  })
+})
+
 describe('SettingsPanel chrome seats', () => {
   it('names the dialog via aria-labelledby pointing at the header seat node', () => {
     mount()

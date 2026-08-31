@@ -3,9 +3,10 @@
  * lives in the entry store (layout-store.spec.ts) — here we assert the
  * delegation contract: attachPanels wiring, the three actions forwarding, the
  * unwired fail-loud, and re-attach overwriting a stale action set. The
- * Settings opener (attachSettingsOpener/openSettings) gets its own group
- * below: same delegation and re-attach shape, but fail-SOFT when unwired
- * (see openSettings's own doc comment for why).
+ * Settings opener (attachSettingsOpener/openSettings) and toggle
+ * (attachSettingsToggle/toggleSettings) each get their own group below: same
+ * delegation and re-attach shape, but fail-SOFT when unwired (see
+ * openSettings's own doc comment for why).
  */
 import { describe, expect, it, vi } from 'vitest'
 import { LayoutController } from '@deepseek-ai/dsh-client-ui-layout/src/client/service.ts'
@@ -87,5 +88,45 @@ describe('LayoutController Settings opener', () => {
 
     expect(stale).not.toHaveBeenCalled()
     expect(fresh).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('LayoutController Settings toggle', () => {
+  it('forwards toggleSettings to the attached toggle', () => {
+    const service = new LayoutController()
+    const toggle = vi.fn()
+    service.attachSettingsToggle(toggle)
+
+    service.toggleSettings()
+
+    expect(toggle).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails soft (no throw, no-op) before a Settings toggle is attached', () => {
+    const service = new LayoutController()
+    expect(() => { service.toggleSettings() }).not.toThrow()
+  })
+
+  it('re-attach overwrites the stale toggle (Settings shell re-register)', () => {
+    const service = new LayoutController()
+    const stale = vi.fn()
+    const fresh = vi.fn()
+    service.attachSettingsToggle(stale)
+    service.attachSettingsToggle(fresh)
+
+    service.toggleSettings()
+
+    expect(stale).not.toHaveBeenCalled()
+    expect(fresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('openSettings and toggleSettings are independently wired (attaching one does not satisfy the other)', () => {
+    const service = new LayoutController()
+    const opener = vi.fn()
+    service.attachSettingsOpener(opener)
+
+    service.toggleSettings()
+
+    expect(opener).not.toHaveBeenCalled()
   })
 })

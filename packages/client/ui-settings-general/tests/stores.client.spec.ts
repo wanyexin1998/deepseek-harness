@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 /**
- * createSettingsShellStore unit account: init shape and the two-action write
- * set (open is idempotent, mirroring ui-layout's own openDetails contract).
- * Uses the test-sanctioned path: factory self-call + .create() gives the
- * real engine instance (same create path as production — see
- * ui-layout/tests/layout-store.client.spec.ts for the sibling precedent).
+ * createSettingsShellStore unit account: init shape and the three-action
+ * write set (open is idempotent, mirroring ui-layout's own openDetails
+ * contract; toggle flips unconditionally, mirroring ui-layout's own
+ * toggleSidebar contract). Uses the test-sanctioned path: factory self-call +
+ * .create() gives the real engine instance (same create path as production —
+ * see ui-layout/tests/layout-store.client.spec.ts for the sibling
+ * precedent).
  */
 import { describe, expect, it } from 'vitest'
 import { createSettingsShellStore } from '../src/client/stores.ts'
@@ -36,6 +38,26 @@ describe('createSettingsShellStore', () => {
     actions.close()
     expect(store.getSnapshot()).toEqual({ open: false })
     actions.close()
+    expect(store.getSnapshot()).toEqual({ open: false })
+  })
+
+  it('toggle flips closed to open', () => {
+    const { store, actions } = createSettingsShellStore().create()
+    actions.toggle()
+    expect(store.getSnapshot()).toEqual({ open: true })
+  })
+
+  it('toggle flips open to closed', () => {
+    const { store, actions } = createSettingsShellStore().create()
+    actions.open()
+    actions.toggle()
+    expect(store.getSnapshot()).toEqual({ open: false })
+  })
+
+  it('two toggles in a row return to the starting state', () => {
+    const { store, actions } = createSettingsShellStore().create()
+    actions.toggle()
+    actions.toggle()
     expect(store.getSnapshot()).toEqual({ open: false })
   })
 })

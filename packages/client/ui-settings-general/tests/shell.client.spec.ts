@@ -10,13 +10,13 @@ import { createSettingsShellStore, type SettingsShellBoundActions } from '../src
 
 /** Minimal ctx.layout fake: only the surface shellInjected's wiring touches. */
 function fakeLayout() {
-  return { attachSettingsOpener: vi.fn() }
+  return { attachSettingsOpener: vi.fn(), attachSettingsToggle: vi.fn() }
 }
 
 /** Fake bound actions standing in for the real store's — enough for
  * injectedOf's callers, which only read the returned `hooks` compartment. */
 function fakeActions(): SettingsShellBoundActions {
-  return { open: vi.fn(), close: vi.fn() }
+  return { open: vi.fn(), close: vi.fn(), toggle: vi.fn() }
 }
 
 async function bench() {
@@ -113,6 +113,23 @@ describe('ui-settings apply', () => {
     const attachedOpener = b.layout.attachSettingsOpener.mock.calls[0]![0] as () => void
     attachedOpener()
     expect(actions.open).toHaveBeenCalledTimes(1)
+  })
+
+  it('wires the store\'s toggle action into ctx.layout.attachSettingsToggle (the toggleSettings seam)', async () => {
+    const b = await bench()
+    declare(b.slots)
+    await b.ctx.plugin({ inject: [...inject], apply }).await()
+    const entry = b.slots.entries('sidebar.settings')[0]!
+    const actions = fakeActions()
+    const injectFn = entry.inject as unknown as (actions: SettingsShellBoundActions) => unknown
+    injectFn(actions)
+    expect(b.layout.attachSettingsToggle).toHaveBeenCalledWith(actions.toggle)
+    // ctx.layout.toggleSettings() forwards to exactly this attached action —
+    // the behavioral "does it flip the panel" side of that is
+    // settings-root.client.spec.tsx's territory (against the real store).
+    const attachedToggle = b.layout.attachSettingsToggle.mock.calls[0]![0] as () => void
+    attachedToggle()
+    expect(actions.toggle).toHaveBeenCalledTimes(1)
   })
 
   it('projects the section ledger into ordered nav rows with option defaults', async () => {
