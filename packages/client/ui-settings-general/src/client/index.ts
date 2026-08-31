@@ -21,8 +21,8 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 // Type-only: pulls ctx.layout's Context merge, plus the concrete class this
-// plugin downcasts to for attachSettingsOpener (not part of the narrower
-// ILayout face — see shellInjected below).
+// plugin downcasts to for attachSettingsOpener/attachSettingsToggle (neither
+// is part of the narrower ILayout face — see shellInjected below).
 import type { LayoutController } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {
   SettingsOnboardingStep, SettingsRootInjected, SettingsSectionRow,
@@ -104,17 +104,20 @@ export function apply(ctx: ClientContext): void {
   let onboardingSteps: readonly SettingsOnboardingStep[] = []
   // The hook's only side effect connects the shell's own store to
   // ctx.layout — the same sanctioned-assembly-side-effect shape as
-  // ui-layout's own AppFrame inject hook (attachPanels), just calling the
-  // Settings-specific attach point instead: this package sits downstream of
+  // ui-layout's own AppFrame inject hook (attachPanels), just calling the two
+  // Settings-specific attach points instead: this package sits downstream of
   // ui-layout (via ui-sidebar), so ctx.layout is guaranteed live by the time
-  // this plugin activates (see `inject` above), but attachSettingsOpener is
-  // deliberately NOT on the narrower ILayout other plugins consume — hence
-  // the cast. The call is optional: a replacement provider that implements
-  // only the documented ILayout satisfies inject: ['layout'] and must not
-  // crash this seat at first render — openSettings then stays a soft no-op
-  // on that provider, mirroring the opener's own fail-soft contract.
+  // this plugin activates (see `inject` above), but attachSettingsOpener and
+  // attachSettingsToggle are deliberately NOT on the narrower ILayout other
+  // plugins consume — hence the cast. Both calls are optional: a replacement
+  // provider that implements only the documented ILayout satisfies
+  // inject: ['layout'] and must not crash this seat at first render —
+  // openSettings/toggleSettings then stay soft no-ops on that provider,
+  // mirroring the attached actions' own fail-soft contract.
   const shellInjected = (actions: SettingsShellBoundActions): SettingsRootInjected => {
-    (ctx.layout as Partial<LayoutController>).attachSettingsOpener?.(actions.open)
+    const layout = ctx.layout as Partial<LayoutController>
+    layout.attachSettingsOpener?.(actions.open)
+    layout.attachSettingsToggle?.(actions.toggle)
     return {
       reconnect: () => { connection.reconnect() },
       hooks: {

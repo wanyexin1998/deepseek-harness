@@ -80,3 +80,43 @@ describe('LayoutController Settings opener', () => {
     expect(fresh).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('LayoutController Settings toggle', () => {
+  it('forwards toggleSettings to the attached toggle', () => {
+    const service = new LayoutController()
+    const toggle = vi.fn()
+    service.attachSettingsToggle(toggle)
+
+    service.toggleSettings()
+
+    expect(toggle).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails soft (no throw, no-op) before a Settings toggle is attached', () => {
+    const service = new LayoutController()
+    expect(() => { service.toggleSettings() }).not.toThrow()
+  })
+
+  it('re-attach overwrites the stale toggle (Settings shell re-register)', () => {
+    const service = new LayoutController()
+    const stale = vi.fn()
+    const fresh = vi.fn()
+    service.attachSettingsToggle(stale)
+    service.attachSettingsToggle(fresh)
+
+    service.toggleSettings()
+
+    expect(stale).not.toHaveBeenCalled()
+    expect(fresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('openSettings and toggleSettings are independently wired (attaching one does not satisfy the other)', () => {
+    const service = new LayoutController()
+    const opener = vi.fn()
+    service.attachSettingsOpener(opener)
+
+    service.toggleSettings()
+
+    expect(opener).not.toHaveBeenCalled()
+  })
+})
