@@ -309,6 +309,15 @@ export type MatchedShare<E extends SlotEntryDef, M> =
 
 /** Props of the standard-kit SessionProvider seat. */
 export interface SessionAreaProps {
+  /**
+   * Render this area over an explicitly addressed Session instead of the
+   * current one. The renderer resolves the identity through the scope
+   * adapter and binds the whole subtree — standard hooks and scoped stores
+   * included — to that Session, so several areas can be mounted side by side
+   * (the split presentation's panes). Absent means "follow the current
+   * selection", the single-pane behavior.
+   */
+  sessionId?: string | undefined
   /** No-session body (also covers a current id whose session cannot be resolved). */
   empty?: (() => ReactNode) | undefined
   /** Session body; the framework remounts it per session identity. */

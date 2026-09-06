@@ -896,6 +896,52 @@ describe('standard-kit synthesis', () => {
     act(() => { h.current.set('s1') })
     expect(view.container.textContent).toBe('draft-one') // same scope key = same instance
   })
+
+  it('mounts two addressed session areas side by side with independent session and store reads', () => {
+    const h = makeHost()
+    h.declare('k.session', SINGLE_SESSION)
+    h.addSession('s1')
+    h.addSession('s2')
+    const handle = miniStore(() => ({ draft: '' }), { setDraft: (_s, text: string) => ({ draft: text }) })
+    const setDraft = new Map<string, (text: string) => void>()
+    h.add('k.session', {
+      component: ({ sessionId, useSession, useStore, actions }: {
+        sessionId?: string
+        useSession?: <S>(sel: (s: { sid: string }) => S) => S
+        useStore: <S>(sel: (s: { draft: string }) => S) => S
+        actions: { setDraft: (text: string) => void }
+      }) => {
+        setDraft.set(sessionId ?? '', actions.setDraft)
+        return <b>{`[${sessionId ?? '?'}/${useSession!(s => s.sid)}/${useStore(s => s.draft) || '-'}]`}</b>
+      },
+      store: handle,
+    })
+    const { view } = mountRoot(h, { 'k.session': SINGLE_SESSION }, (renderSlot, SessionProvider) => (
+      <>
+        <SessionProvider sessionId="s1">{renderSlot('k.session', {})}</SessionProvider>
+        <SessionProvider sessionId="s2">{renderSlot('k.session', {})}</SessionProvider>
+        <SessionProvider sessionId="gone" empty={() => <i>none</i>}>
+          {renderSlot('k.session', {})}
+        </SessionProvider>
+      </>
+    ))
+    // The current selection is one pane's session; the other pane must NOT
+    // follow it — that is the whole point of addressing the area explicitly.
+    act(() => { h.current.set('s1') })
+    expect(view.container.textContent).toBe('[s1/s1/-][s2/s2/-]none')
+
+    act(() => { setDraft.get('s1')!('left') })
+    act(() => { setDraft.get('s2')!('right') })
+    expect(view.container.textContent).toBe('[s1/s1/left][s2/s2/right]none')
+
+    // A publication on one session moves only its own pane.
+    act(() => { h.setSession('s2', { sid: 's2-live' }) })
+    expect(view.container.textContent).toBe('[s1/s1/left][s2/s2-live/right]none')
+
+    // Moving the current selection between the two panes changes neither.
+    act(() => { h.current.set('s2') })
+    expect(view.container.textContent).toBe('[s1/s1/left][s2/s2-live/right]none')
+  })
 })
 
 describe('inject: execution point, parameter derivation, cache granularity', () => {

@@ -4,6 +4,7 @@ import type {
   HostObservable,
   KeyedStandardSource,
   MaybeSnapshotSelectorHook,
+  ScopedStandardSourceBinding,
   SlotRendererHost,
   SnapshotSelectorHook,
   StandardSourceBinding,
@@ -124,6 +125,32 @@ export function RootStandardProvider({ children }: { children: ReactNode }) {
   const host = useHost()
   const binding = observableHook(host.root)(value => value)
   return <RootBindingContext.Provider value={binding}>{children}</RootBindingContext.Provider>
+}
+
+/**
+ * Bind a scope subtree to an explicitly resolved binding instead of the
+ * adapter's current one. Several of these coexist: each pane's `useSession`,
+ * keyed hooks, standard props and scoped stores read through the binding it
+ * was handed, because every one of those seats is derived from
+ * {@link useScopeBinding} inside the subtree.
+ *
+ * 不需要在这里补 `bindStoreScope`:store scope 的登记有两个独立入口,都不看
+ * `adapter.current` —— ui-session 的 `materialize()` 对每个物化 binding 都调用
+ * 一次(`ui-session/src/client/index.ts`,`adapter.resolve(id)` 走的就是这条),
+ * 渲染器的 `registry.resolveStore()` 又在第一次解析 session 作用域 store 时按
+ * `scopeBinding.key` 再登记一次(registry.ts)。第二个 pane 因此两头都被覆盖,
+ * 而 `clearStoreScope(key)` 按 key 清理,退役一个 pane 不会带走另一个。
+ * @param props - the resolved scope binding and the subtree to bind.
+ * @returns the subtree under the supplied binding.
+ */
+export function ScopeProviderFor({
+  binding,
+  children,
+}: {
+  binding: ScopedStandardSourceBinding
+  children: ReactNode
+}) {
+  return <ScopeBindingContext.Provider value={binding}>{children}</ScopeBindingContext.Provider>
 }
 
 /** Subscribe to the scope roster before resolving and binding its current adapter. */

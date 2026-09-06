@@ -11,7 +11,7 @@ import {
   type StoredEntry, type Translate,
 } from '@deepseek-ai/dsh-client-ui-slots'
 import {
-  HostContext, RootStandardProvider, ScopeProvider, SlotAssemblyError,
+  HostContext, RootStandardProvider, ScopeProvider, ScopeProviderFor, SlotAssemblyError,
   keyedObservableHook, maybeObservableHook, observableHook, useHost, useRootBinding,
   useScopeBinding,
 } from './bindings.tsx'
@@ -395,7 +395,20 @@ function standardProps(
 
 const scopeAreaCache = new WeakMap<SlotScopeAdapter, SessionProviderComponent>()
 
-/** Bind one domain-owned scope area renderer to the current scope binding. */
+/**
+ * The projection an addressed area falls back to when its identity resolves
+ * to nothing (a pane whose Session was removed): key-less, so the domain's
+ * own renderArea takes its empty branch — the same answer the absent current
+ * binding produces, without inventing a second empty-state spelling here.
+ */
+const UNRESOLVED_BINDING: StandardSourceBinding = {
+  key: undefined,
+  hooks: {},
+  keyedHooks: {},
+  props: {},
+}
+
+/** Bind one domain-owned scope area renderer to the current or addressed scope binding. */
 function scopeAreaProvider(adapter: SlotScopeAdapter): SessionProviderComponent {
   let Provider = scopeAreaCache.get(adapter)
   if (Provider !== undefined) return Provider
@@ -403,8 +416,16 @@ function scopeAreaProvider(adapter: SlotScopeAdapter): SessionProviderComponent 
     throw new SlotAssemblyError("scope 'session' adapter does not provide its area renderer")
   }
   const renderArea = adapter.renderArea.bind(adapter)
-  Provider = function ScopeAreaProvider(props: SessionAreaProps): ReactNode {
-    return renderArea(useScopeBinding(), props)
+  Provider = function ScopeAreaProvider({ sessionId, ...props }: SessionAreaProps): ReactNode {
+    // Hook order is fixed: the current binding is read on every render even
+    // when an explicit identity overrides it.
+    const current = useScopeBinding()
+    if (sessionId === undefined) return renderArea(current, props)
+    const addressed = adapter.resolve(sessionId)
+    if (addressed === undefined) return renderArea(UNRESOLVED_BINDING, props)
+    // 显式寻址的 pane 必须把整棵子树重新绑到自己的 binding 上,否则里面的
+    // useSession / 作用域 store 仍然读 focused 会话 —— 这正是双 pane 的要害。
+    return <ScopeProviderFor binding={addressed}>{renderArea(addressed, props)}</ScopeProviderFor>
   }
   scopeAreaCache.set(adapter, Provider)
   return Provider
