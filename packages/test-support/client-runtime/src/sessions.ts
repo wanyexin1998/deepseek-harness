@@ -2,11 +2,13 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { AttachmentIdType } from '@deepseek-ai/dsh-attachment'
 import {
-  createScope, MutableSessionEventSource, scopeOf, SESSION_SEARCH_RESULT_LIMIT,
+  createScope, initialPresentationState, MutableSessionEventSource, scopeOf,
+  SESSION_SEARCH_RESULT_LIMIT, transitionPresentation,
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {
   AgentContext, ISessions, ProjectionsFace, SessionBinding, SessionFace, SessionListState,
-  SessionEventLikeEntry, SessionLiveEventEntry, SessionSearchResultItem,
+  SessionEventLikeEntry, SessionLiveEventEntry, SessionOpenDisposition, SessionPresentation,
+  SessionPresentationCapacity, SessionSearchResultItem,
   SessionSnapshot, SessionSummary, SubmissionHandle,
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/types'
@@ -193,6 +195,9 @@ interface SessionRecord {
 export class TestSessions implements ISessions {
   /** The useSessions standard feed (list rows + current selection). */
   readonly list: SnapshotStore<SessionListState>
+  /** Production-parity presentation face over the fixture list store. */
+  readonly presentation: SessionPresentation
+  private readonly capacityRequests = new Set<{ readonly capacity: SessionPresentationCapacity }>()
   private readonly records = new Map<SessionId, SessionRecord>()
 
   /** Calls observed on the service-level face, newest last. */
@@ -217,7 +222,31 @@ export class TestSessions implements ISessions {
     this.list = createSnapshotStore<SessionListState>({
       ids: [], byId: {}, current: undefined, phase: 'ready',
       subagentsByParent: {}, jobsBySession: {}, currentAddress: undefined,
+      presentation: initialPresentationState(),
     })
+    // 与生产一致:焦点是 current 的唯一真源,每次写成员都把 current 拉回 focused。
+    this.presentation = {
+      protocol: 2,
+      state: {
+        getSnapshot: () => this.list.getSnapshot().presentation,
+        subscribe: listener => this.list.subscribe(listener),
+      },
+      open: (id, options) => { this.openPresented(id, options?.disposition ?? 'replace-focused') },
+      focus: (id) => {
+        this.require(id)
+        this.list.update((draft) => {
+          draft.presentation = transitionPresentation(draft.presentation, { type: 'focus', id })
+          draft.current = draft.presentation.focused
+        })
+      },
+      close: (id) => {
+        this.list.update((draft) => {
+          draft.presentation = transitionPresentation(draft.presentation, { type: 'close', id })
+          draft.current = draft.presentation.focused
+        })
+      },
+      requestCapacity: capacity => this.requestCapacity(capacity),
+    }
   }
 
   /**
@@ -257,7 +286,12 @@ export class TestSessions implements ISessions {
       this.list.update((draft) => {
         draft.ids.push(id)
         draft.byId[id] = summary
-        if (opts?.current !== false) draft.current = id
+        if (opts?.current !== false) {
+          draft.current = id
+          draft.presentation = transitionPresentation(draft.presentation, {
+            type: 'open', id, disposition: 'replace-focused',
+          })
+        }
       })
     })
     return id
@@ -334,7 +368,14 @@ export class TestSessions implements ISessions {
   async setCurrent(id: string | undefined): Promise<void> {
     if (id !== undefined) this.require(id)
     await this.stabilize(() => {
-      this.list.update((draft) => { draft.current = id as SessionId | undefined })
+      this.list.update((draft) => {
+        draft.current = id as SessionId | undefined
+        draft.presentation = id === undefined
+          ? { ...draft.presentation, visible: [], focused: undefined }
+          : transitionPresentation(draft.presentation, {
+            type: 'open', id: id as SessionId, disposition: 'replace-focused',
+          })
+      })
     })
   }
 
@@ -353,6 +394,10 @@ export class TestSessions implements ISessions {
         const { [id as SessionId]: _dead, ...rest } = draft.byId
         draft.byId = rest
         if (draft.current === id) draft.current = undefined
+        draft.presentation = transitionPresentation(draft.presentation, {
+          type: 'reconcile', eligible: draft.ids,
+        })
+        draft.current = draft.presentation.focused
       })
       if (record.scopeFiber !== undefined) await record.scopeFiber.dispose()
     })
@@ -436,11 +481,7 @@ export class TestSessions implements ISessions {
    */
   open(id: SessionId): void {
     this.calls.push({ method: 'open', args: [id] })
-    this.require(id)
-    this.list.update((draft) => {
-      draft.current = id
-      draft.currentAddress = undefined
-    })
+    this.openPresented(id, 'replace-focused')
   }
 
   /** Open an existing fixture through its catalog address. */
@@ -450,6 +491,9 @@ export class TestSessions implements ISessions {
     this.list.update((draft) => {
       draft.current = address.childSessionId
       draft.currentAddress = address
+      draft.presentation = transitionPresentation(draft.presentation, {
+        type: 'open', id: address.childSessionId, disposition: 'replace-focused',
+      })
     })
   }
 
@@ -476,6 +520,37 @@ export class TestSessions implements ISessions {
     this.list.update((draft) => {
       draft.current = undefined
       draft.currentAddress = undefined
+      draft.presentation = { ...draft.presentation, visible: [], focused: undefined }
+    })
+  }
+
+  /** Apply one open transition and pull `current` back to the resulting focus. */
+  private openPresented(id: SessionId, disposition: SessionOpenDisposition): void {
+    this.require(id)
+    this.list.update((draft) => {
+      draft.presentation = transitionPresentation(draft.presentation, { type: 'open', id, disposition })
+      draft.current = draft.presentation.focused
+      draft.currentAddress = undefined
+    })
+  }
+
+  /** Max-wins capacity request over the fixture store (production parity). */
+  private requestCapacity(capacity: SessionPresentationCapacity): () => void {
+    const request = { capacity }
+    this.capacityRequests.add(request)
+    this.applyCapacity()
+    return () => {
+      if (!this.capacityRequests.delete(request)) return
+      this.applyCapacity()
+    }
+  }
+
+  private applyCapacity(): void {
+    const capacity: SessionPresentationCapacity = [...this.capacityRequests]
+      .some(request => request.capacity === 2) ? 2 : 1
+    this.list.update((draft) => {
+      draft.presentation = transitionPresentation(draft.presentation, { type: 'set-capacity', capacity })
+      draft.current = draft.presentation.focused
     })
   }
 

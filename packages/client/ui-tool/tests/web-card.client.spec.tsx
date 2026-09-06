@@ -223,6 +223,7 @@ describe('DetailsPanel web Output section', () => {
     const sessions = createSnapshotStore<SessionListState>({
       ids: [], byId: {}, current: undefined, phase: 'ready',
       subagentsByParent: {}, jobsBySession: {}, currentAddress: undefined,
+      presentation: { visible: [], focused: undefined, capacity: 1 },
     })
     const session = createSnapshotStore(sessionSnapshot(SID))
     const conversation = createSnapshotStore(conversationSnapshot())

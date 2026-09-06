@@ -49,6 +49,7 @@ const sessionList = {
   subagentsByParent: {},
   jobsBySession: {},
   currentAddress: undefined,
+  presentation: { visible: [], focused: undefined, capacity: 1 as const },
 }
 const attentionState: AttentionState = new Map()
 const workspaceState = {

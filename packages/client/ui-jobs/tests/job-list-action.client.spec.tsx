@@ -44,6 +44,7 @@ function props(jobs: readonly JobView[] | undefined): JobListActionProps {
     subagentsByParent: {},
     jobsBySession: jobs === undefined ? {} : { [SESSION]: jobs },
     currentAddress: undefined,
+    presentation: { visible: [], focused: undefined, capacity: 1 },
   } satisfies SessionListState
   function useSessions<T>(select: (snapshot: SessionListState) => T): T {
     return select(state)

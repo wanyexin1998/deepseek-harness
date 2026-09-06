@@ -139,6 +139,7 @@ async function scopedBench(register?: (inputTriggers: InputTriggerService) => vo
     useSessions: bindSnapshotSelector(createSnapshotStore({
       ids: [], byId: {}, current: undefined, phase: 'ready',
       subagentsByParent: {}, jobsBySession: {}, currentAddress: undefined,
+      presentation: { visible: [], focused: undefined, capacity: 1 },
     })),
     useSessionPendingInteraction: bindSnapshotSelector(
       createSnapshotStore<SessionPendingInteractionSnapshot>(new Map()),

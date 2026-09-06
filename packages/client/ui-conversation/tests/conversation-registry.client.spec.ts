@@ -75,9 +75,18 @@ function fakeSessions(ctx: Context): { sessions: ISessions; binding: SessionBind
     subagentsByParent: {},
     jobsBySession: {},
     currentAddress: undefined,
+    presentation: { visible: [], focused: undefined, capacity: 1 },
   })
   const sessions = {
     list,
+    presentation: {
+      protocol: 2,
+      state: { getSnapshot: () => list.getSnapshot().presentation, subscribe: () => () => {} },
+      open: () => {},
+      focus: () => {},
+      close: () => {},
+      requestCapacity: () => () => {},
+    },
     searchResultLimit: 50,
     create: () => Promise.reject(new Error('unused fake Sessions operation')),
     open: () => {},

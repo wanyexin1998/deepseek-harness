@@ -58,6 +58,7 @@ function sessionState(
     subagentsByParent: {},
     jobsBySession: {},
     currentAddress: undefined,
+    presentation: { visible: [], focused: undefined, capacity: 1 },
   }
 }
 

@@ -466,6 +466,126 @@ describe('current selection (migrated from ui-layout, arbitrated into the list s
   })
 })
 
+describe('session presentation', () => {
+  it('opens two event windows, focuses without reordering, and closes only the selected pane', async () => {
+    const b = bench()
+    await feedList(b, [{ id: 'a' }, { id: 'b' }])
+    const release = b.svc.presentation.requestCapacity(2)
+    const followStarts = () => b.api.followStarts.map(String)
+
+    b.svc.presentation.open(sid('a'))
+    b.svc.presentation.open(sid('b'), { disposition: 'beside' })
+    expect(b.svc.presentation.state.getSnapshot()).toEqual({
+      visible: ['a', 'b'], focused: 'b', capacity: 2,
+    })
+    // Membership, not focus, owns the window: both panes pulled once.
+    await vi.waitFor(() => { expect(followStarts()).toEqual(['a', 'b']) })
+
+    const aScope = b.svc.scope(sid('a'))
+    b.svc.presentation.focus(sid('a'))
+    expect(b.svc.presentation.state.getSnapshot()).toMatchObject({ visible: ['a', 'b'], focused: 'a' })
+    expect(b.svc.list.getSnapshot().current).toBe('a')
+    expect(followStarts()).toEqual(['a', 'b'])
+
+    b.svc.presentation.close(sid('a'))
+    expect(b.svc.presentation.state.getSnapshot()).toMatchObject({ visible: ['b'], focused: 'b' })
+    expect(aScope).toBeDefined()
+    expect(b.svc.scope(sid('a')) === aScope).toBe(false)
+    release()
+  })
+
+  it('arbitrates capacity max-wins and collapses overflow when the last dual-pane request leaves', async () => {
+    const b = bench()
+    await feedList(b, [{ id: 'a' }, { id: 'b' }])
+    const releaseTwo = b.svc.presentation.requestCapacity(2)
+    const releaseOne = b.svc.presentation.requestCapacity(1)
+    // Max wins: a later single-pane request never shrinks a live split.
+    expect(b.svc.presentation.state.getSnapshot().capacity).toBe(2)
+    b.svc.presentation.open(sid('a'))
+    b.svc.presentation.open(sid('b'), { disposition: 'beside' })
+
+    releaseOne()
+    expect(b.svc.presentation.state.getSnapshot().capacity).toBe(2)
+    releaseTwo()
+    expect(b.svc.presentation.state.getSnapshot()).toEqual({
+      visible: ['b'], focused: 'b', capacity: 1,
+    })
+    releaseTwo() // a released request is inert on the second call
+    expect(b.svc.presentation.state.getSnapshot().capacity).toBe(1)
+  })
+
+  it('retires the displaced pane scope when a dual-pane open replaces the focus', async () => {
+    const b = bench()
+    await feedList(b, [{ id: 'a' }, { id: 'b' }, { id: 'c' }])
+    const release = b.svc.presentation.requestCapacity(2)
+    b.svc.presentation.open(sid('a'))
+    b.svc.presentation.open(sid('b'), { disposition: 'beside' })
+    const aScope = b.svc.scope(sid('a'))
+    const bScope = b.svc.scope(sid('b'))
+
+    // Ordinary navigation inside a split: 'c' takes the focused (right) seat,
+    // and the session it evicted must not keep a live scope behind the pane.
+    b.svc.presentation.open(sid('c'))
+
+    expect(b.svc.presentation.state.getSnapshot()).toMatchObject({ visible: ['a', 'c'], focused: 'c' })
+    expect(bScope).toBeDefined()
+    expect(b.svc.scope(sid('b')) === bScope).toBe(false)
+    // The untouched pane keeps its scope: retirement is per displaced id.
+    expect(b.svc.scope(sid('a'))).toBe(aScope)
+    release()
+  })
+
+  it('leaves the replaced session scoped at stock single-pane capacity', async () => {
+    const b = bench()
+    await feedList(b, [{ id: 'a' }, { id: 'b' }])
+    b.svc.open(sid('a'))
+    const aScope = b.svc.scope(sid('a'))
+
+    b.svc.open(sid('b'))
+
+    // capacity 1 is the backward-compatibility promise: navigating away from a
+    // still-listed session keeps its frozen scope, exactly as stock does.
+    expect(b.svc.scope(sid('a'))).toBe(aScope)
+  })
+
+  it('rolls back a failed unknown-session open without publishing presentation state', async () => {
+    const b = bench()
+    await feedList(b, [{ id: 'a' }])
+    const before = b.svc.presentation.state.getSnapshot()
+
+    expect(() => { b.svc.presentation.open(sid('ghost')) }).toThrow(/unknown session ghost/)
+    expect(b.svc.presentation.state.getSnapshot()).toBe(before)
+  })
+
+  it('closes the last visible pane into the no-session state', async () => {
+    const b = bench()
+    await feedList(b, [{ id: 'a' }])
+    b.svc.open(sid('a'))
+
+    b.svc.presentation.close(sid('a'))
+
+    expect(b.svc.presentation.state.getSnapshot()).toMatchObject({ visible: [], focused: undefined })
+    expect(b.svc.list.getSnapshot().current).toBeUndefined()
+    // Unknown and already-closed ids are inert.
+    expect(() => { b.svc.presentation.close(sid('a')) }).not.toThrow()
+    expect(() => { b.svc.presentation.focus(sid('ghost')) }).not.toThrow()
+  })
+
+  it('reconciles a removed pane out of the split and keeps the focus put', async () => {
+    const b = bench()
+    await feedList(b, [{ id: 'a' }, { id: 'b' }])
+    const release = b.svc.presentation.requestCapacity(2)
+    b.svc.presentation.open(sid('a'))
+    b.svc.presentation.open(sid('b'), { disposition: 'beside' })
+
+    await feedList(b, [{ id: 'b' }]) // host removes the unfocused pane
+
+    expect(b.svc.presentation.state.getSnapshot()).toMatchObject({ visible: ['b'], focused: 'b' })
+    expect(b.svc.list.getSnapshot().current).toBe('b')
+    release()
+  })
+})
+
 describe('binding and stage lifecycle', () => {
   it('binding() is pure resolution: no staging, no deferred sweep', async () => {
     const b = bench()

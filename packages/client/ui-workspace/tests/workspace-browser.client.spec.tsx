@@ -34,6 +34,7 @@ const sessionState = (items: readonly SessionSummary[], overrides: Partial<Sessi
   phase: 'ready',
   subagentsByParent: {}, jobsBySession: {},
   currentAddress: undefined,
+  presentation: { visible: [], focused: undefined, capacity: 1 },
   ...overrides,
 })
 const workspace = (id: string, sessionIds: string[], title = id): WorkspaceView => ({

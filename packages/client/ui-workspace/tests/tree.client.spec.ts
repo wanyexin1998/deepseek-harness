@@ -21,6 +21,7 @@ const list = (...items: SessionSummary[]): SessionListState => ({
   byId: Object.fromEntries(items.map(item => [item.id, item])),
   current: undefined,
   phase: 'ready', subagentsByParent: {}, jobsBySession: {}, currentAddress: undefined,
+  presentation: { visible: [], focused: undefined, capacity: 1 },
 })
 const workspace = (id: string, sessionIds: string[], title = id): WorkspaceView => ({
   workspaceId: wid(id), path: `/projects/${id}`, title,

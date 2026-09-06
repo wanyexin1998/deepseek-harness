@@ -19,6 +19,7 @@ afterEach(() => {
 function emptySessions() {
   return bindSnapshotSelector(createSnapshotStore<SessionListState>({
     ids: [], byId: {}, current: undefined, phase: 'ready', subagentsByParent: {}, jobsBySession: {}, currentAddress: undefined,
+    presentation: { visible: [], focused: undefined, capacity: 1 },
   }))
 }
 

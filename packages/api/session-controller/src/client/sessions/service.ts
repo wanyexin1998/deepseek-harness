@@ -28,11 +28,15 @@ import {
 import type { RemoteFailure, RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { SessionEventSource } from '../contract/events.ts'
 import type { SessionFace } from '../contract/session.ts'
-import type { AgentContext, ISessions } from '../contract/sessions.ts'
+import type { AgentContext, ISessions, SessionPresentation } from '../contract/sessions.ts'
 import { createScope, scopeOf as scopeTagOf } from '../scope.ts'
 import { SessionManager } from './manager.ts'
 import type { SessionRemotes } from './remotes.ts'
 import type { SessionListPhase, SessionSearchResultItem, SubagentCatalogSnapshot } from './manager.ts'
+import {
+  initialPresentationState, transitionPresentation,
+  type SessionOpenDisposition, type SessionPresentationCapacity, type SessionPresentationState,
+} from './presentation.ts'
 import type { Session } from './session.ts'
 
 /** Session list row projected from the host list RPC plus live stream increments. */
@@ -72,6 +76,8 @@ export interface SessionListState {
   /** Host rows plus the current addressed subagent route used by navigation. */
   byId: Record<SessionId, SessionSummary>
   current: SessionId | undefined
+  /** Atomic multi-session presentation state; `focused` is the visible interaction owner. */
+  presentation: SessionPresentationState
   /** Arrival lifecycle projected 1:1 from the manager snapshot (see SessionListPhase): empty-with-ready means "truly no sessions". */
   phase: SessionListPhase
   /** Direct durable catalogs keyed by their selected parent address. */
@@ -189,6 +195,8 @@ export class ClientSessions implements ISessions {
   readonly searchResultLimit = SESSION_SEARCH_RESULT_LIMIT
   /** List snapshot store (list RPC + host stream increments; re-pulled on reconnect) — the useSessions standard feed, current included. */
   readonly list: SnapshotStore<SessionListState>
+  /** Versioned navigation/layout face over the list store's presentation projection. */
+  readonly presentation: SessionPresentation
   /** The object-layer instance cluster and frame dispatch entry. */
   private readonly manager: SessionManager
   /**
@@ -205,14 +213,18 @@ export class ClientSessions implements ISessions {
   /** In-flight scope drops remain here after records leave `scopes`, so root disposal can await quiescence. */
   private readonly scopeDrops = new Set<Promise<void>>()
   /**
-   * The staged session id — follows `list.current` exactly, holding its last
-   * defined value across masked gaps (a transiently absent selection blanks
-   * `current` without moving the stage, so reconnect re-pulls and removals
-   * keep the staged scope's frozen view alive until the stage moves on).
+   * The staged session ids — the visible presentation members, holding their
+   * last non-empty value across masked gaps (a transiently absent selection
+   * empties the stage without moving it, so reconnect re-pulls and removals
+   * keep a staged scope's frozen view alive until the stage moves on).
    */
-  private watched: SessionId | undefined
+  private watched = new Set<SessionId>()
   /** Removed-while-staged sessions whose teardown waits for the stage to move away. */
   private readonly deferredRemovals = new Set<SessionId>()
+  /** Authoritative presentation membership projected into every list snapshot. */
+  private presentationSnapshot = initialPresentationState()
+  /** Effect-lifetime capacity requests; the maximum live request wins. */
+  private readonly presentationCapacityRequests = new Set<{ readonly capacity: SessionPresentationCapacity }>()
 
   /**
    * @param ctx - client root context (scope fibers mount under it).
@@ -234,7 +246,21 @@ export class ClientSessions implements ISessions {
     this.list = createSnapshotStore<SessionListState>({
       ids: [], byId: {}, current: undefined, phase: 'pending',
       subagentsByParent: {}, jobsBySession: {}, currentAddress: undefined,
+      presentation: this.presentationSnapshot,
     })
+    // 呈现面直接骑在 list 的订阅上：成员/焦点/容量与 list 快照同一次通知发布,
+    // 消费者不会看到两者短暂不一致的中间态。
+    this.presentation = {
+      protocol: 2,
+      state: {
+        getSnapshot: () => this.list.getSnapshot().presentation,
+        subscribe: listener => this.list.subscribe(listener),
+      },
+      open: (id, options) => { this.openPresentation(id, options?.disposition ?? 'replace-focused') },
+      focus: (id) => { this.focusPresentation(id) },
+      close: (id) => { this.closePresentation(id) },
+      requestCapacity: capacity => this.requestPresentationCapacity(capacity),
+    }
     // The manager owns wire truth; the store is its projection. Manager
     // notifications are already microtask-batched.
     const disposeManagerProjection = this.manager.subscribe(() => {
@@ -247,7 +273,7 @@ export class ClientSessions implements ISessions {
     // the follower writes no list state — session.open()'s synchronous prefix
     // touches only session-side state and its own microtask-batched notifier.
     const disposeStageFollower = this.list.subscribe(() => {
-      this.followCurrent()
+      this.followPresentation()
     })
     rootCtx.effect(() => async () => {
       disposeStageFollower()
@@ -255,7 +281,7 @@ export class ClientSessions implements ISessions {
       const scopes = [...this.scopes]
       this.scopes.clear()
       this.deferredRemovals.clear()
-      this.watched = undefined
+      this.watched = new Set()
       for (const [id, record] of scopes) this.startScopeDrop(id, record)
       await this.drainScopeDrops()
       await this.manager.dispose()
@@ -268,7 +294,7 @@ export class ClientSessions implements ISessions {
    * @param id - listed or addressed session id.
    */
   open(id: SessionId): void {
-    this.manager.select(id)
+    this.openPresentation(id, 'replace-focused')
   }
 
   /**
@@ -276,7 +302,16 @@ export class ClientSessions implements ISessions {
    * @param address - catalog-derived parent and child ids.
    */
   openSubagent(address: SubagentAddress): void {
-    this.manager.selectSubagent(address)
+    const previous = this.presentationSnapshot
+    this.presentationSnapshot = transitionPresentation(previous, {
+      type: 'open', id: address.childSessionId, disposition: 'replace-focused',
+    })
+    try {
+      this.manager.selectSubagent(address)
+    } catch (error) {
+      this.presentationSnapshot = previous
+      throw error
+    }
   }
 
   /**
@@ -314,6 +349,10 @@ export class ClientSessions implements ISessions {
    * per the masked-gap contract until the next open() moves the stage.
    */
   clear(): void {
+    // 容量是 pane 宿主的 effect 期请求,不随选择清空而释放;成员和焦点清掉即可。
+    this.presentationSnapshot = {
+      visible: [], focused: undefined, capacity: this.presentationSnapshot.capacity,
+    }
     this.manager.clearSelection()
   }
 
@@ -511,28 +550,38 @@ export class ClientSessions implements ISessions {
   }
 
   /**
-   * Move the stage to the list's current session: sweep teardowns deferred
-   * behind the previous occupant and pull the new occupant's history window.
-   * Staging IS the open signal — the window opens ⟺ the session is on stage
-   * — and open() is idempotent (an in-flight or completed open no-ops; a
-   * failed one retries the next time current is touched).
+   * Move the stage to the visible presentation members: sweep teardowns
+   * deferred behind departed occupants and pull each newly visible
+   * occupant's history window. Membership, rather than focus, owns the
+   * event-window lifetime, so focusing the other pane re-pulls neither and a
+   * `beside` open starts the second window immediately. Staging IS the open
+   * signal, and open() is idempotent (an in-flight or completed open no-ops;
+   * a failed one retries the next time the stage is touched).
    */
-  private followCurrent(): void {
+  private followPresentation(): void {
     const snapshot = this.list.getSnapshot()
-    const current = snapshot.current
-    // A masked gap (current blanked while the selection's session is
-    // transiently absent) holds the stage: tearing down on the gap would
-    // destroy exactly the frozen scope the mask exists to preserve.
-    if (current === undefined || snapshot.byId[current] === undefined || current === this.watched) return
-    this.watched = current
+    const visible = new Set(snapshot.presentation.visible)
+    // A masked gap (the selection's session transiently absent, or a cleared
+    // selection) empties the presentation but must HOLD the stage: tearing
+    // down on the gap would destroy exactly the frozen scope the mask exists
+    // to preserve. Identical to the stock single-pane contract.
+    if (visible.size === 0) return
+    const entered = [...visible].filter(id => !this.watched.has(id))
+    // Set-valued spelling of the stock `current === this.watched` early
+    // return: an unchanged stage neither sweeps nor re-pulls.
+    if (entered.length === 0 && [...this.watched].every(id => visible.has(id))) return
+    this.watched = visible
     this.sweepDeferred()
-    const record = this.resolve(current)
-    /* v8 ignore next 3 -- defensive: current is always a listed id (open()
-     * validates and the projection masks absent selections), so resolve
-     * cannot miss; kept so a future current writer cannot crash the notify. */
-    if (record !== undefined) {
-      void record.session.open()
-      void this.manager.refreshSubagents(current)
+    for (const id of entered) {
+      if (snapshot.byId[id] === undefined) continue
+      const record = this.resolve(id)
+      /* v8 ignore next 3 -- defensive: listed presentation members always
+       * resolve (open() validates and the projection reconciles absent ids);
+       * kept so a future stage writer cannot crash the notify. */
+      if (record !== undefined) {
+        void record.session.open()
+        void this.manager.refreshSubagents(id)
+      }
     }
   }
 
@@ -642,8 +691,136 @@ export class ClientSessions implements ISessions {
         ...(currentAddress === undefined ? {} : { subagentAddress: currentAddress }),
       })
     }
-    this.list.set({ ids, byId, current, phase, subagentsByParent, jobsBySession, currentAddress })
+    // 呈现投影:先按可寻址集合 reconcile,再让 current 与 focused 对齐。
+    // current 是 focused 的唯一真源(单 pane 时二者恒等),所以焦点跟着 current
+    // 走而不是反过来;addressed child 不在 ids 里,单独补进 eligible。
+    let presentation = this.presentationSnapshot
+    if (current !== undefined) {
+      const eligible = byId[current] === undefined ? ids : [...ids, current]
+      presentation = transitionPresentation(presentation, { type: 'reconcile', eligible })
+      presentation = presentation.visible.includes(current)
+        ? transitionPresentation(presentation, { type: 'focus', id: current })
+        : transitionPresentation(presentation, {
+          type: 'open', id: current, disposition: 'replace-focused',
+        })
+    }
+    this.presentationSnapshot = presentation
+    this.list.set({
+      ids, byId, current, phase, subagentsByParent, jobsBySession, currentAddress, presentation,
+    })
     this.pruneScopes()
+  }
+
+  /**
+   * Apply an open transition and commit its focused selection through the
+   * manager. The snapshot is written before the commit so the synchronous
+   * projection the manager notify triggers already sees the new membership;
+   * a rejected id restores the previous snapshot by identity.
+   * @param id - listed or addressed session id.
+   * @param disposition - replace the focused pane, or place beside it.
+   */
+  private openPresentation(id: SessionId, disposition: SessionOpenDisposition): void {
+    const previous = this.presentationSnapshot
+    this.presentationSnapshot = transitionPresentation(previous, { type: 'open', id, disposition })
+    try {
+      // 无条件 select:stock 的 open() 每次都走 manager.select(未知 id 抛错、
+      // 消费完成提醒、刷新子代理目录),即使目标已经是 current。
+      this.manager.select(id)
+    } catch (error) {
+      this.presentationSnapshot = previous
+      throw error
+    }
+    this.retireDisplaced(previous)
+  }
+
+  /** Focus an already-visible session without changing its spatial position. */
+  private focusPresentation(id: SessionId): void {
+    const previous = this.presentationSnapshot
+    const next = transitionPresentation(previous, { type: 'focus', id })
+    if (next === previous) return
+    this.presentationSnapshot = next
+    try {
+      this.manager.select(id)
+    } catch (error) {
+      this.presentationSnapshot = previous
+      throw error
+    }
+  }
+
+  /** Close a visible session and commit the reducer-selected neighboring focus. */
+  private closePresentation(id: SessionId): void {
+    const previous = this.presentationSnapshot
+    const next = transitionPresentation(previous, { type: 'close', id })
+    if (next === previous) return
+    this.presentationSnapshot = next
+    if (next.focused === previous.focused) {
+      this.projectList()
+    } else if (next.focused === undefined) {
+      this.manager.clearSelection()
+    } else {
+      this.manager.select(next.focused)
+    }
+    // close 是呈现协议自己的动词,stock 没有对应路径:关掉的 pane 一定要退役,
+    // 否则它的事件窗口会留在后台。
+    this.retireScope(id)
+  }
+
+  /**
+   * Retire the scopes of sessions a multi-pane transition pushed off the
+   * stage. Deliberately inert at capacity 1: there, `visible` holds exactly
+   * `current`, and stock navigation keeps the session it navigates away from
+   * scoped and listed (frozen view). Retiring it would close its event
+   * window and clear its persisted per-session stores — a behavior change on
+   * the single-pane path the protocol promises to leave alone.
+   * @param previous - presentation state before the transition.
+   */
+  private retireDisplaced(previous: SessionPresentationState): void {
+    if (previous.capacity < 2 && this.presentationSnapshot.capacity < 2) return
+    for (const displaced of previous.visible) {
+      if (!this.presentationSnapshot.visible.includes(displaced)) this.retireScope(displaced)
+    }
+  }
+
+  /** Register one max-wins capacity request and collapse when it is released. */
+  private requestPresentationCapacity(capacity: SessionPresentationCapacity): () => void {
+    const request = { capacity }
+    this.presentationCapacityRequests.add(request)
+    this.setPresentationCapacity(this.effectivePresentationCapacity())
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      this.presentationCapacityRequests.delete(request)
+      this.setPresentationCapacity(this.effectivePresentationCapacity())
+    }
+  }
+
+  /** Resolve protocol-2 capacity from all live requests. */
+  private effectivePresentationCapacity(): SessionPresentationCapacity {
+    return [...this.presentationCapacityRequests].some(request => request.capacity === 2) ? 2 : 1
+  }
+
+  /** Publish a capacity change through the same list snapshot as membership. */
+  private setPresentationCapacity(capacity: SessionPresentationCapacity): void {
+    const previous = this.presentationSnapshot
+    const next = transitionPresentation(previous, { type: 'set-capacity', capacity })
+    if (next === previous) return
+    this.presentationSnapshot = next
+    this.projectList()
+    // 收缩容量只可能从 >1 发生,所以这里的退役不受单 pane 保护条款约束。
+    for (const overflow of previous.visible) {
+      if (!next.visible.includes(overflow)) this.retireScope(overflow)
+    }
+  }
+
+  /** Retire one visible presentation's client scope while leaving its durable Session listed. */
+  private retireScope(id: SessionId): void {
+    const record = this.scopes.get(id)
+    if (record === undefined) return
+    this.watched.delete(id)
+    this.deferredRemovals.delete(id)
+    this.scopes.delete(id)
+    this.startScopeDrop(id, record)
   }
 
   /** Tear down scope + instance for no-longer-eligible sessions off stage; the staged one defers until the stage moves. */
@@ -651,7 +828,7 @@ export class ClientSessions implements ISessions {
     if (this.list.getSnapshot().phase === 'pending') return
     for (const [id, record] of this.scopes) {
       if (this.eligible(id)) continue
-      if (id === this.watched) {
+      if (this.watched.has(id)) {
         this.deferredRemovals.add(id)
         continue
       }
@@ -696,10 +873,10 @@ export class ClientSessions implements ISessions {
   /** Run deferred teardowns whose session is no longer staged (called when the stage moves). */
   private sweepDeferred(): void {
     for (const id of [...this.deferredRemovals]) {
-      /* v8 ignore next -- defensive: only the staged id ever defers, and every
-       * stage move sweeps first, so the set cannot contain the id the stage just
+      /* v8 ignore next -- defensive: only staged ids ever defer, and every
+       * stage move sweeps first, so the set cannot contain an id the stage just
        * moved to; kept as a guard against future extra sweep call sites. */
-      if (id === this.watched) continue
+      if (this.watched.has(id)) continue
       // Eligible again? (A re-added id cancels the deferred teardown.)
       if (this.eligible(id)) {
         this.deferredRemovals.delete(id)

@@ -42,6 +42,7 @@ function createSessionsBench(_ctx: Context): SessionsBench {
     subagentsByParent: {},
     jobsBySession: {},
     currentAddress: undefined,
+    presentation: { visible: [], focused: undefined, capacity: 1 },
   })
   const bindings = new Map<SessionId, SessionBinding>()
   const scopes = new Map<SessionId, Context>()
