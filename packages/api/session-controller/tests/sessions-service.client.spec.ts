@@ -467,6 +467,19 @@ describe('current selection (migrated from ui-layout, arbitrated into the list s
 })
 
 describe('session presentation', () => {
+  it('exposes the versioned face a consumer guards on before touching it', async () => {
+    const b = bench()
+    // A plugin that finds this face is entitled to assume all of it: the
+    // revision, the verbs, and a snapshot that reads without a session.
+    expect(b.svc.presentation.protocol).toBe(2)
+    expect(typeof b.svc.presentation.requestCapacity).toBe('function')
+    expect(b.svc.presentation.state.getSnapshot()).toEqual({
+      visible: [], focused: undefined, capacity: 1,
+    })
+    await feedList(b, [{ id: 'a' }])
+    expect(b.svc.presentation.state.getSnapshot().capacity).toBe(1)
+  })
+
   it('opens two event windows, focuses without reordering, and closes only the selected pane', async () => {
     const b = bench()
     await feedList(b, [{ id: 'a' }, { id: 'b' }])
