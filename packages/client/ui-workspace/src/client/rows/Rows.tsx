@@ -320,14 +320,14 @@ function SessionHoverContent({ node, now, t }: { node: SessionNode; now: number;
  * event inside the conversation.
  * @param props.result - merged local/content search row.
  * @param props.currentId - selected session id.
- * @param props.onOpen - open the selected session.
+ * @param props.onOpen - open the selected session (Ctrl/Cmd+click opens beside).
  * @param props.t - Workspace-browser translation seat.
  * @returns the result button.
  */
 export function SearchResultItem({ result, currentId, onOpen, t }: {
   result: SearchResultNode
   currentId: string | undefined
-  onOpen: (id: SearchResultNode['id']) => void
+  onOpen: (id: SearchResultNode['id'], disposition?: 'replace-focused' | 'beside') => void
   t: RowTranslate
 }) {
   const selected = result.id === currentId
@@ -339,7 +339,11 @@ export function SearchResultItem({ result, currentId, onOpen, t }: {
       className={clsx(css.searchResultRow, selected && css.selected)}
       role="treeitem"
       aria-selected={selected}
-      onClick={() => { onOpen(result.id) }}
+      onClick={(event) => {
+        // Ctrl/Cmd+click 是 "在旁边打开" 的通用手势;普通点击仍然替换焦点。
+        if (event.ctrlKey || event.metaKey) onOpen(result.id, 'beside')
+        else onOpen(result.id)
+      }}
     >
       <span className={css.searchResultHeading}>
         <span className={css.slot}>
@@ -366,7 +370,7 @@ export function SearchResultItem({ result, currentId, onOpen, t }: {
  * @param props.node - derived session node.
  * @param props.currentId - selected session id (row highlight).
  * @param props.now - epoch ms for relative-time formatting.
- * @param props.onOpen - open a session by id.
+ * @param props.onOpen - open a session by id (Ctrl/Cmd+click opens beside).
  * @param props.onRename - open the session rename dialog (id + current title).
  * @param props.onFork - fork a session at its last completed turn.
  * @param props.onArchive - archive a session by id.
@@ -379,7 +383,7 @@ export function SessionNodeItem({ node, currentId, now, onOpen, onRename, onFork
   node: SessionNode
   currentId: string | undefined
   now: number
-  onOpen: (id: SessionNode['id']) => void
+  onOpen: (id: SessionNode['id'], disposition?: 'replace-focused' | 'beside') => void
   /** Open the browser-owned session rename dialog (row menu action). */
   onRename: (id: SessionNode['id'], currentTitle: string) => void
   /** Fork a session at its last completed turn (row menu action). */
@@ -418,7 +422,10 @@ export function SessionNodeItem({ node, currentId, now, onOpen, onRename, onFork
       )}
       role="treeitem"
       aria-selected={selected}
-      onClick={() => { onOpen(node.id) }}
+      onClick={(event) => {
+        if (event.ctrlKey || event.metaKey) onOpen(node.id, 'beside')
+        else onOpen(node.id)
+      }}
       draggable={drag !== undefined}
       onDragStart={drag === undefined
         ? undefined

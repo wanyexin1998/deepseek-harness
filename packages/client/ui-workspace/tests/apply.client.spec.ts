@@ -52,7 +52,9 @@ async function bench() {
       subscribe,
     },
     create: vi.fn(async () => 'created' as never),
-    open,
+    // Navigation goes through the presentation face: a plain row click
+    // replaces the focused pane, Ctrl/Cmd+click asks for one beside it.
+    presentation: { open },
     clear,
     search,
     searchResultLimit: 20,
@@ -125,7 +127,9 @@ describe('ui-workspace apply', () => {
     browser.startSession()
     expect(startSession).toHaveBeenLastCalledWith(undefined)
     browser.open('session' as never)
-    expect(b.open).toHaveBeenCalledWith('session')
+    expect(b.open).toHaveBeenCalledWith('session', undefined)
+    browser.open('session' as never, 'beside')
+    expect(b.open).toHaveBeenLastCalledWith('session', { disposition: 'beside' })
     const signal = new AbortController().signal
     await expect(browser.searchSessions('match', signal)).resolves.toEqual({
       items: [{ sessionId: 'session', snippet: 'match' }],

@@ -624,3 +624,38 @@ describe('workspace browser rows', () => {
     expect(screen.getByRole('treeitem').className).toMatch(/dropAfter/)
   })
 })
+
+describe('open disposition', () => {
+  it('opens a session row beside the focus on Ctrl/Cmd+click and replaces it on a plain click', () => {
+    const node: SessionNode = {
+      id: sid('s1'), title: 'Row', blank: false, running: false,
+      runningSubagentCount: 0, completed: false, hasActiveSchedule: false, updatedAt: 0,
+    }
+    const onOpen = vi.fn()
+    render(<SessionNodeItem node={node} currentId={undefined} now={0} onOpen={onOpen}
+      onRename={vi.fn()} onFork={vi.fn()} onArchive={vi.fn()} t={t} />)
+    const row = screen.getByRole('treeitem')
+
+    fireEvent.click(row)
+    expect(onOpen).toHaveBeenLastCalledWith('s1')
+    fireEvent.click(row, { ctrlKey: true })
+    expect(onOpen).toHaveBeenLastCalledWith('s1', 'beside')
+    fireEvent.click(row, { metaKey: true })
+    expect(onOpen).toHaveBeenLastCalledWith('s1', 'beside')
+  })
+
+  it('carries the same gesture on a search result row', () => {
+    const result: SearchResultNode = {
+      id: sid('s2'), title: 'Hit', workspace: 'ws', running: false,
+      runningSubagentCount: 0, completed: false, hasActiveSchedule: false,
+    }
+    const onOpen = vi.fn()
+    render(<SearchResultItem result={result} currentId={undefined} onOpen={onOpen} t={t} />)
+    const row = screen.getByRole('treeitem')
+
+    fireEvent.click(row, { ctrlKey: true })
+    expect(onOpen).toHaveBeenLastCalledWith('s2', 'beside')
+    fireEvent.click(row)
+    expect(onOpen).toHaveBeenLastCalledWith('s2')
+  })
+})
