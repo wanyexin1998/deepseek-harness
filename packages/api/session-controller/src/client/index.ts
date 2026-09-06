@@ -47,6 +47,15 @@ export type {
   SubmissionHandle,
 } from './contract/session.ts'
 export type { ISessions } from './contract/sessions.ts'
+export {
+  initialPresentationState, transitionPresentation,
+} from './sessions/presentation.ts'
+export type {
+  SessionOpenDisposition,
+  SessionPresentationCapacity,
+  SessionPresentationCommand,
+  SessionPresentationState,
+} from './sessions/presentation.ts'
 export { MutableSessionEventSource } from './contract/events.ts'
 export type {
   SessionEventChange,
