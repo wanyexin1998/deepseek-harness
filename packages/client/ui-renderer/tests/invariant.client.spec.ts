@@ -1,7 +1,8 @@
 /**
  * Renderer invariant companion: the 'slots/changed' emission-order audit —
  * a fired key must already carry a bumped version (emission follows the
- * applied mutation), bogus payloads fail loud, foreign events pass.
+ * applied mutation), bogus payloads fail loud, foreign events pass — plus the
+ * session-presentation structural audit the renderer's scope bindings rest on.
  */
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it } from 'vitest'
@@ -45,5 +46,98 @@ describe('renderer slots/changed invariant', () => {
   it('stays quiet when no slots service is mounted (nothing to audit against)', async () => {
     const ctx = await setup()
     expect(() => { emit(ctx, 'slots/changed', 'any-key') }).not.toThrow()
+  })
+})
+
+/** Minimal duck-typed list feed: the audit reads only getSnapshot/subscribe. */
+function presentationFeed(initial: PresentationSnapshot) {
+  let snapshot = initial
+  const listeners = new Set<() => void>()
+  return {
+    list: {
+      getSnapshot: () => snapshot,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+    },
+    set(next: PresentationSnapshot): void {
+      snapshot = next
+      for (const listener of [...listeners]) listener()
+    },
+  }
+}
+
+interface PresentationSnapshot {
+  current: string | undefined
+  presentation: { visible: readonly string[]; focused: string | undefined; capacity: number }
+}
+
+const sound: PresentationSnapshot = {
+  current: 'a',
+  presentation: { visible: ['a'], focused: 'a', capacity: 1 },
+}
+
+async function presentationBench(initial: PresentationSnapshot = sound) {
+  const ctx = new Context()
+  await ctx.plugin(InvariantRegistry, { enabled: true })
+  const feed = presentationFeed(initial)
+  ctx.provide('sessions', feed as never)
+  await ctx.plugin(RendererInvariant).await()
+  return feed
+}
+
+describe('renderer session presentation invariant', () => {
+  it('accepts a sound presentation and audits every later publication', async () => {
+    const feed = await presentationBench()
+    expect(() => {
+      feed.set({ current: undefined, presentation: { visible: [], focused: undefined, capacity: 2 } })
+    }).not.toThrow()
+    expect(() => {
+      feed.set({ current: 'b', presentation: { visible: ['a', 'b'], focused: 'b', capacity: 2 } })
+    }).not.toThrow()
+  })
+
+  it('rejects duplicate membership and over-capacity membership', async () => {
+    const feed = await presentationBench()
+    expect(() => {
+      feed.set({ current: 'a', presentation: { visible: ['a', 'a'], focused: 'a', capacity: 2 } })
+    }).toThrow(/duplicate Session ids/)
+    expect(() => {
+      feed.set({ current: 'a', presentation: { visible: ['a', 'b'], focused: 'a', capacity: 1 } })
+    }).toThrow(/exceeds capacity/)
+  })
+
+  it('rejects focus that disagrees with membership or with the current selection', async () => {
+    const feed = await presentationBench()
+    expect(() => {
+      feed.set({ current: undefined, presentation: { visible: ['a'], focused: undefined, capacity: 1 } })
+    }).toThrow(/focus and visible emptiness disagree/)
+    expect(() => {
+      feed.set({ current: undefined, presentation: { visible: [], focused: 'a', capacity: 1 } })
+    }).toThrow(/focus and visible emptiness disagree/)
+    expect(() => {
+      feed.set({ current: 'a', presentation: { visible: ['a', 'b'], focused: 'ghost', capacity: 2 } })
+    }).toThrow(/focused is not visible/)
+    expect(() => {
+      feed.set({ current: 'b', presentation: { visible: ['a'], focused: 'a', capacity: 1 } })
+    }).toThrow(/current differs from/)
+  })
+
+  it('detaches with the companion so a disposed application audits nothing', async () => {
+    const ctx = new Context()
+    await ctx.plugin(InvariantRegistry, { enabled: true })
+    const feed = presentationFeed(sound)
+    ctx.provide('sessions', feed as never)
+    await ctx.plugin(RendererInvariant).await()
+    expect(() => {
+      feed.set({ current: 'a', presentation: { visible: ['a', 'a'], focused: 'a', capacity: 2 } })
+    }).toThrow(/duplicate Session ids/)
+
+    await ctx.fiber.dispose()
+
+    expect(() => {
+      feed.set({ current: 'a', presentation: { visible: ['a', 'a'], focused: 'a', capacity: 2 } })
+    }).not.toThrow()
   })
 })

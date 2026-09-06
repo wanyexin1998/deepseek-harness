@@ -18,11 +18,51 @@ export const name = 'client-ui-renderer-invariant'
 /** Service required before the companion can reserve package ownership. */
 export const inject = ['invariants']
 
+/** The presentation face this audit reads, duck-typed to keep the renderer domain-free. */
+interface AuditableSessions {
+  list: {
+    getSnapshot(): {
+      current: string | undefined
+      presentation: { visible: readonly string[]; focused: string | undefined; capacity: number }
+    }
+    subscribe(listener: () => void): () => void
+  }
+}
+
 /**
  * Verify that each `slots/changed` dispatch observes its mutation already
- * applied to the renderer-owned slot registry.
+ * applied to the renderer-owned slot registry, and that the multi-session
+ * presentation the renderer resolves scope bindings from stays structurally
+ * sound.
  */
 const install: InvariantInstaller = (ctx, fail) => {
+  // 呈现审计落在渲染器的伴生件里,因为它就是 fork 那份 client/runtime
+  // invariant 的直系后代(slots/changed 那段一模一样搬到了这里);而且 sessions
+  // 面是鸭子类型读的,渲染器不会因此长出对 session-controller 的依赖边。
+  ctx.inject(['sessions'], (sessionCtx) => {
+    const { list } = (sessionCtx as unknown as { sessions: AuditableSessions }).sessions
+    const audit = (): void => {
+      const { current, presentation } = list.getSnapshot()
+      const unique = new Set(presentation.visible)
+      if (unique.size !== presentation.visible.length) {
+        fail('sessions.presentation.visible contains duplicate Session ids')
+      }
+      if (presentation.visible.length > presentation.capacity) {
+        fail('sessions.presentation.visible exceeds capacity')
+      }
+      if ((presentation.visible.length === 0) !== (presentation.focused === undefined)) {
+        fail('sessions.presentation focus and visible emptiness disagree')
+      }
+      if (presentation.focused !== undefined && !unique.has(presentation.focused)) {
+        fail('sessions.presentation.focused is not visible')
+      }
+      if (current !== undefined && current !== presentation.focused) {
+        fail('sessions.current differs from sessions.presentation.focused')
+      }
+    }
+    audit()
+    sessionCtx.effect(() => list.subscribe(audit), 'client-ui-renderer invariant: session presentation')
+  })
   ctx.on('internal/dispatch', (_mode, eventName, args) => {
     if (eventName !== 'slots/changed') return
     const key: unknown = args[0]
