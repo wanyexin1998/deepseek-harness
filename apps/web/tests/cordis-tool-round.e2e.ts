@@ -22,6 +22,7 @@ import { connectFreshWorkspace, expandOwningTurnProcess, newEnglishPage, saveFai
 
 const FIXTURE = fileURLToPath(new URL('../../../snapshots/web/cordis-tool-round/session.jsonl', import.meta.url))
 const UI_EXPECTED = fileURLToPath(new URL('../../../snapshots/web/cordis-tool-round/ui.expected.md', import.meta.url))
+const SPLIT_EXPECTED = fileURLToPath(new URL('../../../snapshots/web/cordis-tool-round/split.expected.md', import.meta.url))
 const MODE = webSnapshotMode()
 const CORDIS_TOOLS = ['cordis_inspect_self', 'cordis_define', 'cordis_run', 'cordis_stop'] as const
 const PACKAGE_CODE = 'return { name: "snapshot-noop", apply(ctx) {} }'
@@ -30,7 +31,8 @@ const PACKAGE_CODE = 'return { name: "snapshot-noop", apply(ctx) {} }'
 // DOM fact. A host-only package would sidestep the approval round trip entirely
 // (the host runs those immediately), which would drop the v3 user gate out of
 // coverage — the one thing this scenario exists to prove.
-const CLIENT_CODE = 'return { inject: ["slots"], apply(ctx) { ctx.slots.register('
+const CLIENT_CODE = 'return { inject: ["sessions", "slots"], apply(ctx) { '
+  + 'ctx.effect(() => ctx.sessions.presentation.requestCapacity(2)); ctx.slots.register('
   + '{ name: "shell.overlay", id: "snapshot-probe" }, '
   + '() => React.createElement("div", { "data-snapshot-probe": "loaded" })) } }'
 const PROMPT = 'Use only Cordis tools. First call cordis_inspect_self with no arguments. '
@@ -129,10 +131,27 @@ describe('web e2e: Cordis tools use their owned cards', () => {
     await approvalTurnSettled
     await expect.poll(() => page.getByText('The Cordis Plugin is running.', { exact: true }).count(), { timeout: 15_000 })
       .toBeGreaterThanOrEqual(1)
-    await expect.poll(() => input.isEnabled(), { timeout: 15_000 }).toBe(true)
+
+    // With the running package holding a dual-pane capacity request, a
+    // Ctrl+click on a sidebar row is the split gesture: two panes exist at
+    // once, each bound to its own Session. The aria snapshot of the split row
+    // is what pins that — a screenshot would not say which pane owns what.
+    await page.getByRole('button', { name: /^(?:New session|新.*会话)$/ }).last().click()
+    await expect.poll(() => page.locator('[data-session-pane]').count(), { timeout: 15_000 }).toBe(0)
+    const replaySession = page.locator('[role="treeitem"]').filter({ hasText: 'Use only Cordis tools' }).first()
+    await replaySession.click({ modifiers: ['Control'] })
+    await expect.poll(() => page.locator('[data-session-pane]').count(), { timeout: 15_000 }).toBe(2)
+    await page.mouse.move(0, 0)
+    const splitSnapshot = await captureStableAria(page, '[data-session-split]', scaffold.workspaceCwd)
+    await compareOrRefreshGolden(SPLIT_EXPECTED, splitSnapshot, MODE)
+
+    // The stop turn goes to the FOCUSED pane's composer: with two panes on
+    // screen, "the composer" is no longer a single element.
+    const focusedInput = page.locator('[data-session-pane][data-focused] [data-composer-input]').first()
+    await expect.poll(() => focusedInput.isEnabled(), { timeout: 15_000 }).toBe(true)
     const stopTurnSettled = scaffold.whenTurnSettled()
-    await input.fill(STOP_PROMPT)
-    await input.press('Enter')
+    await focusedInput.fill(STOP_PROMPT)
+    await focusedInput.press('Enter')
     await stopTurnSettled
     await expect.poll(() => {
       const stop = sessionEvents.find(
