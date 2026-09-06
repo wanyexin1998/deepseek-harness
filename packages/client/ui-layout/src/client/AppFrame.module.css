@@ -36,6 +36,131 @@
   overflow: hidden;
 }
 
+/* Session panes: the center column splits into one grid column per visible
+   presentation member. Below the usable-width floor the frame marks the row
+   narrow and hides every unfocused pane, so the split degrades instead of
+   producing two columns nobody can read. */
+.split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+.pane {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border-right: 1px solid var(--dsw-alias-border-l2);
+}
+
+.pane:last-child {
+  border-right: 0;
+}
+
+.pane[data-pane-hidden] {
+  display: none;
+}
+
+.handle[data-side='split'] {
+  z-index: 3;
+}
+
+.pane[data-focused]::before {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 2px;
+  content: '';
+  background: var(--dsw-alias-brand-primary);
+}
+
+.paneHeader {
+  display: flex;
+  min-height: 32px;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+}
+
+.paneTitle,
+.paneClose {
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+}
+
+.paneTitle {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.paneClose {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.paneClose:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.paneTitle:focus-visible,
+.paneClose:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: -2px;
+}
+
+.paneBody {
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.paneSurface {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr) auto;
+  overflow: hidden;
+}
+
+.paneRight {
+  min-width: 0;
+  min-height: 0;
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  overflow: hidden;
+}
+
+.paneBottom {
+  min-width: 0;
+  min-height: 0;
+  grid-column: 1;
+  grid-row: 2;
+  overflow: hidden;
+}
+
+.paneRight:empty,
+.paneBottom:empty {
+  display: none;
+}
+
 .detailsCol {
   min-width: 0;
   overflow: hidden;

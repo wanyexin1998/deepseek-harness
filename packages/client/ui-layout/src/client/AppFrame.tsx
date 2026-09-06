@@ -13,19 +13,39 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type {
-  PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore,
+  HostObservable, InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore,
 } from '@deepseek-ai/dsh-client-ui-slots'
-import { computeColumns, SIDEBAR_AUTO_COLLAPSE, SIDEBAR_DEFAULT } from './columns.ts'
+import {
+  computeColumns, SIDEBAR_AUTO_COLLAPSE, SIDEBAR_DEFAULT, SPLIT_MIN_CENTER,
+} from './columns.ts'
 import { DocumentTitle } from './DocumentTitle.tsx'
+import type { NS } from './locales.ts'
 import type { createLayoutStore } from './stores.ts'
 import css from './AppFrame.module.css'
 
-/** Full composed props: runtime share + child-slot render share + store share. */
+/** Layout-owned callbacks and reactive facts bound by the slot renderer. */
+export interface AppFrameInjected {
+  /** Presentation verbs the pane chrome drives; membership itself belongs to sessions. */
+  presentationActions: {
+    focus(id: string): void
+    close(id: string): void
+  }
+  /** Persisted split position writer (clamped by the plugin half). */
+  splitRatio: { set(value: number): void }
+  /** Reactive split position; the renderer binds it into `useSplitRatio`. */
+  hooks: { splitRatio: HostObservable<number> }
+}
+
+/** Full composed props: runtime share + child-slot render share + store share + inject face. */
 export type AppFrameProps =
   & PropsRuntime<'root'>
-  & PropsRenderSlots<'sidebar' | 'conversation' | 'details' | 'shell.overlay'>
+  & PropsRenderSlots<
+    'sidebar' | 'conversation' | 'details'
+    | 'session.pane.right' | 'session.pane.bottom' | 'shell.overlay'
+  >
   & PropsStore<ReturnType<typeof createLayoutStore>>
-  & PropsLocale<'common'>
+  & InjectFace<AppFrameInjected>
+  & PropsLocale<typeof NS>
 
 /** Center column grid item (session-body building block). */
 function CenterColumn(props: { children?: ReactNode }) {
@@ -41,7 +61,7 @@ function DetailsColumn(props: { children?: ReactNode }) {
  * One drag handle: pointer capture, rAF-throttled dx reports against the drag-start origin.
  * `side` keys the hover-reveal CSS to the owning column.
  */
-function DragHandle(props: { side: 'sidebar' | 'details'; left: number; onStart: () => void; onDrag: (dx: number) => void; onEnd: () => void }) {
+function DragHandle(props: { side: 'sidebar' | 'details' | 'split'; left: number; onStart: () => void; onDrag: (dx: number) => void; onEnd: () => void }) {
   const [dragging, setDragging] = useState(false)
   const origin = useRef(0)
   const latest = useRef(0)
@@ -94,9 +114,15 @@ export function AppFrame({
   actions,
   renderSlot,
   SessionProvider,
+  presentationActions,
+  splitRatio,
+  useSplitRatio,
   t,
 }: AppFrameProps) {
   const panels = useStore(s => s)
+  const presentation = useSessions(s => s.presentation)
+  const paneTitles = useSessions(s => s.byId)
+  const splitRatioValue = useSplitRatio(value => value)
   const detailsSession = useSessions((s) => {
     const current = s.current
     return current !== undefined && s.byId[current]?.blank === false ? current : undefined
@@ -152,6 +178,11 @@ export function AppFrame({
   const cols = computeColumns(viewport, sidebarPreference, detailsSession === undefined ? 0 : panels.details)
   const colsRef = useRef(cols)
   colsRef.current = cols
+  const centerWidth = viewport - cols.sidebar - cols.details
+  // Below two usable pane widths the split degrades to the focused pane only:
+  // two unusable columns are worse than one usable one, and the presentation
+  // membership stays untouched so widening restores both.
+  const splitNarrow = presentation.visible.length > 1 && centerWidth < SPLIT_MIN_CENTER
 
   // The drag base is the rendered width captured at drag start (grabbing a
   // concession-clamped panel must not jump back to the stored preference);
@@ -170,6 +201,16 @@ export function AppFrame({
   const onDetailsDrag = useCallback((dx: number) => {
     actions.setDetails(detailsBase.current - dx)
   }, [actions])
+  const splitRatioBase = useRef(0)
+  const splitCenterBase = useRef(0)
+  const onSplitStart = useCallback(() => {
+    splitRatioBase.current = splitRatioValue
+    splitCenterBase.current = centerWidth
+    setDragging(true)
+  }, [centerWidth, splitRatioValue])
+  const onSplitDrag = useCallback((dx: number) => {
+    if (splitCenterBase.current > 0) splitRatio.set(splitRatioBase.current + dx / splitCenterBase.current)
+  }, [splitRatio])
   const productTitle = process.env.DSH_CLIENT_TITLE ?? t('brand.localBuild')
 
   return (
@@ -202,7 +243,69 @@ export function AppFrame({
             the shell's own pending rendering. The conversation
             is session-maybe; SessionProvider withholds the strict details
             entry while no session is current. */}
-        <CenterColumn>{renderSlot('conversation', {})}</CenterColumn>
+        <CenterColumn>
+          {presentation.visible.length <= 1
+            ? renderSlot('conversation', {})
+            : (
+              <div
+                className={css.split}
+                data-session-split
+                data-split-narrow={splitNarrow || undefined}
+                style={{ gridTemplateColumns: splitNarrow ? '1fr' : `${splitRatioValue}fr ${1 - splitRatioValue}fr` }}
+              >
+                {presentation.visible.map((sessionId) => {
+                  const title = paneTitles[sessionId]?.displayTitle ?? t('pane.untitled')
+                  const focused = sessionId === presentation.focused
+                  return (
+                    <section
+                      key={sessionId}
+                      className={css.pane}
+                      data-session-pane={sessionId}
+                      data-focused={focused || undefined}
+                      data-pane-hidden={splitNarrow && !focused || undefined}
+                      aria-hidden={splitNarrow && !focused || undefined}
+                      onPointerDownCapture={() => { presentationActions.focus(sessionId) }}
+                    >
+                      <header className={css.paneHeader}>
+                        <button
+                          type="button"
+                          className={css.paneTitle}
+                          aria-label={`${t('pane.focus')} ${title}`}
+                          onClick={() => { presentationActions.focus(sessionId) }}
+                        >
+                          {title}
+                        </button>
+                        <button
+                          type="button"
+                          className={css.paneClose}
+                          aria-label={`${t('pane.close')} ${title}`}
+                          onClick={() => { presentationActions.close(sessionId) }}
+                        >
+                          ×
+                        </button>
+                      </header>
+                      {/* The addressed seat rebinds the whole subtree to THIS
+                          pane's session: conversation, pane docks and every
+                          scoped store inside them read their own session. */}
+                      <SessionProvider sessionId={sessionId}>
+                        <div className={css.paneSurface}>
+                          <div className={css.paneBody}>
+                            {renderSlot('conversation', {})}
+                          </div>
+                          <aside className={css.paneRight} data-session-pane-right>
+                            {renderSlot('session.pane.right', { focused })}
+                          </aside>
+                          <aside className={css.paneBottom} data-session-pane-bottom>
+                            {renderSlot('session.pane.bottom', { focused })}
+                          </aside>
+                        </div>
+                      </SessionProvider>
+                    </section>
+                  )
+                })}
+              </div>
+            )}
+        </CenterColumn>
         <DetailsColumn>
           <SessionProvider>{renderSlot('details', {})}</SessionProvider>
         </DetailsColumn>
@@ -213,6 +316,15 @@ export function AppFrame({
       {/* The collapsed rail is fixed-width: no resize handle while closed. */}
       {!sidebarCollapsed && <DragHandle side="sidebar" left={cols.sidebar} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onDragEnd} />}
       {cols.details > 0 && <DragHandle side="details" left={viewport - cols.details} onStart={onDetailsStart} onDrag={onDetailsDrag} onEnd={onDragEnd} />}
+      {presentation.visible.length > 1 && !splitNarrow && (
+        <DragHandle
+          side="split"
+          left={cols.sidebar + centerWidth * splitRatioValue}
+          onStart={onSplitStart}
+          onDrag={onSplitDrag}
+          onEnd={onDragEnd}
+        />
+      )}
     </div>
   )
 }

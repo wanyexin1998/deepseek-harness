@@ -30,11 +30,33 @@ type AttentionSnapshot = Parameters<Parameters<AppFrameProps['useSessionPendingI
 const noAttention: AttentionSnapshot = new Map()
 const useSessionPendingInteraction: AppFrameProps['useSessionPendingInteraction'] = selector => selector(noAttention)
 
+// Split presentation controls: the visible membership the frame renders panes
+// from, plus the recorded presentation verbs and the split-ratio cell.
+const presentationState = {
+  visible: [] as SessionId[],
+  focused: undefined as SessionId | undefined,
+  capacity: 1 as 1 | 2,
+}
+const presentationCalls: { verb: 'focus' | 'close'; id: string }[] = []
+const presentationActions: AppFrameProps['presentationActions'] = {
+  focus: (id) => { presentationCalls.push({ verb: 'focus', id }) },
+  close: (id) => { presentationCalls.push({ verb: 'close', id }) },
+}
+const splitRatioWrites: number[] = []
+const splitRatioValue = { current: 0.5 }
+const splitRatio: AppFrameProps['splitRatio'] = {
+  set: (value) => { splitRatioWrites.push(value) },
+}
+const useSplitRatio: AppFrameProps['useSplitRatio'] = selector => selector(splitRatioValue.current)
+
 // Provider contract stub fed through the standard seat prop (the renderer
-// injects the real one in production): session mode renders children and
-// empty mode runs the empty branch.
-const SessionProviderStub: AppFrameProps['SessionProvider'] = ({ children, empty }) =>
-  selectedSession.current === undefined ? <>{empty?.() ?? null}</> : <>{children}</>
+// injects the real one in production): an addressed pane renders its children
+// with the identity marked, session mode renders children and empty mode runs
+// the empty branch.
+const SessionProviderStub: AppFrameProps['SessionProvider'] = ({ sessionId, children, empty }) => {
+  if (sessionId !== undefined) return <div data-testid={`bound-${sessionId}`}>{children}</div>
+  return selectedSession.current === undefined ? <>{empty?.() ?? null}</> : <>{children}</>
+}
 
 
 /** Observer stub: captures the callback so tests can fire resizes manually. */
@@ -68,23 +90,29 @@ function mountFrame() {
   }) as AppFrameProps['renderSlot']
   const useSessions = ((sel: (s: SessionListState) => unknown) => {
     const current = selectedSession.current
-    const sessionState = {
-      ids: current === undefined ? [] : [current],
-      byId: current === undefined
-        ? {}
-        : {
-          [current]: {
-            id: current,
-            displayTitle: 'Test',
-            running: false,
-            blank: selectedSessionBlank.current,
-            updatedAt: 1,
-            ...(selectedSessionTitle.current === undefined ? {} : { title: selectedSessionTitle.current }),
-          },
+    const byId: Record<string, unknown> = current === undefined
+      ? {}
+      : {
+        [current]: {
+          id: current,
+          displayTitle: 'Test',
+          running: false,
+          blank: selectedSessionBlank.current,
+          updatedAt: 1,
+          ...(selectedSessionTitle.current === undefined ? {} : { title: selectedSessionTitle.current }),
         },
+      }
+    // Split panes read their own row: every visible member needs a title.
+    for (const id of presentationState.visible) {
+      byId[id] ??= { id, displayTitle: `Title ${id}`, running: false, blank: false, updatedAt: 1 }
+    }
+    const sessionState = {
+      ids: Object.keys(byId),
+      byId,
       current,
       phase: 'ready',
-    } as SessionListState
+      presentation: presentationState,
+    } as unknown as SessionListState
     return sel(sessionState)
   }) as never
   const workspaceState: WorkspaceSnapshot = {
@@ -100,6 +128,9 @@ function mountFrame() {
       useSessionPendingInteraction={useSessionPendingInteraction}
       useWorkspaces={((sel: (s: WorkspaceSnapshot) => unknown) => sel(workspaceState)) as never}
       SessionProvider={SessionProviderStub}
+      presentationActions={presentationActions}
+      splitRatio={splitRatio}
+      useSplitRatio={useSplitRatio}
       t={key => key === 'brand.localBuild' ? 'DSH Local Build' : key}
     />
   )
@@ -129,6 +160,12 @@ beforeEach(() => {
   selectedSessionBlank.current = false
   selectedSessionTitle.current = undefined
   workspacesReady.current = true
+  presentationState.visible = []
+  presentationState.focused = undefined
+  presentationState.capacity = 1
+  presentationCalls.length = 0
+  splitRatioWrites.length = 0
+  splitRatioValue.current = 0.5
   vi.useFakeTimers()
   vi.stubGlobal('ResizeObserver', ResizeObserverStub)
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => setTimeout(() => { cb(0) }, 16) as unknown as number)
@@ -432,5 +469,88 @@ describe('AppFrame — unmount with an in-flight resize frame', () => {
     frameWidth = 1250
     act(() => { fireResize?.(); fireResize?.(); vi.advanceTimersByTime(20) })
     expect(tracks(frame)).toEqual([280, 330])
+  })
+})
+
+describe('AppFrame — session panes', () => {
+  const split = (visible: string[], focused: string) => {
+    presentationState.visible = visible as SessionId[]
+    presentationState.focused = focused as SessionId
+    presentationState.capacity = 2
+  }
+
+  it('renders one pane per visible member, marks the focus, and binds each to its own session', () => {
+    split(['a', 'b'], 'b')
+    const { frame } = mountFrame()
+    const panes = [...frame.querySelectorAll('[data-session-pane]')]
+
+    expect(panes.map(p => p.getAttribute('data-session-pane'))).toEqual(['a', 'b'])
+    expect(panes.map(p => p.hasAttribute('data-focused'))).toEqual([false, true])
+    // Each pane's subtree is bound to its OWN session, not to the focus.
+    expect(frame.querySelector('[data-testid="bound-a"]')).not.toBeNull()
+    expect(frame.querySelector('[data-testid="bound-b"]')).not.toBeNull()
+    // Pane-local docks exist inside each pane.
+    expect(frame.querySelectorAll('[data-session-pane-right]')).toHaveLength(2)
+    expect(frame.querySelectorAll('[data-session-pane-bottom]')).toHaveLength(2)
+  })
+
+  it('keeps the single-pane center untouched while only one session is visible', () => {
+    presentationState.visible = ['a'] as SessionId[]
+    presentationState.focused = 'a' as SessionId
+    const { frame } = mountFrame()
+
+    expect(frame.querySelector('[data-session-split]')).toBeNull()
+    expect(frame.querySelectorAll('[data-session-pane]')).toHaveLength(0)
+    expect(frame.querySelector('[data-testid="center-content"]')).not.toBeNull()
+  })
+
+  it('routes a pointer-down anywhere in a pane, and the header buttons, to the presentation verbs', () => {
+    split(['a', 'b'], 'b')
+    const { frame } = mountFrame()
+    const paneA = frame.querySelector('[data-session-pane="a"]')!
+
+    act(() => { paneA.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, bubbles: true })) })
+    expect(presentationCalls).toEqual([{ verb: 'focus', id: 'a' }])
+
+    const close = paneA.querySelector('button[aria-label^="pane.close"]')!
+    act(() => { close.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(presentationCalls.at(-1)).toEqual({ verb: 'close', id: 'a' })
+  })
+
+  it('labels a row without a durable title through the layout dictionary', () => {
+    split(['ghost', 'b'], 'b')
+    const { frame } = mountFrame()
+    const title = frame.querySelector('[data-session-pane="ghost"] button')!
+    // The stub feeds every visible id a row, so the fallback shows only for a
+    // row the list has not projected yet.
+    expect(title.textContent).toBe('Title ghost')
+  })
+
+  it('splits the center on the stored ratio and drags it through the clamped writer', () => {
+    split(['a', 'b'], 'a')
+    splitRatioValue.current = 0.4
+    const { frame } = mountFrame()
+    const row = frame.querySelector('[data-session-split]') as HTMLElement
+
+    expect(row.style.gridTemplateColumns).toBe('0.4fr 0.6fr')
+    const handle = frame.querySelector('[data-side="split"]')!
+    // Center is 1920 - 280 sidebar - 0 details = 1640; +164px is +0.1 ratio.
+    drag(handle, 936, 1100)
+    expect(splitRatioWrites.at(-1)).toBeCloseTo(0.5, 5)
+  })
+
+  it('degrades to the focused pane alone when the center cannot hold two', () => {
+    split(['a', 'b'], 'b')
+    frameWidth = 700 // collapsed sidebar leaves 644px: under two usable panes
+    const { frame } = mountFrame()
+    const row = frame.querySelector('[data-session-split]') as HTMLElement
+
+    expect(row.hasAttribute('data-split-narrow')).toBe(true)
+    expect(row.style.gridTemplateColumns).toBe('1fr')
+    const panes = [...frame.querySelectorAll('[data-session-pane]')]
+    expect(panes.map(p => p.hasAttribute('data-pane-hidden'))).toEqual([true, false])
+    expect(panes.map(p => p.getAttribute('aria-hidden'))).toEqual(['true', null])
+    // No split handle to grab while only one pane is presented.
+    expect(frame.querySelector('[data-side="split"]')).toBeNull()
   })
 })

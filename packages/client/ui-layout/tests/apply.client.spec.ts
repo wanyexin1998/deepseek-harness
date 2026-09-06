@@ -13,9 +13,21 @@ beforeEach(() => {
   document.head.querySelectorAll('meta[name="theme-color"]').forEach((node) => { node.remove() })
 })
 
+/** Presentation verbs the registration's inject face is expected to forward. */
+const presentationCalls: { verb: string; id: string }[] = []
+
 async function bench() {
+  presentationCalls.length = 0
   const ctx = new Context()
   const slotsFiber = ctx.plugin(SlotRegistry)
+  // The frame drives presentation verbs; the bench records them instead of
+  // standing up the whole Session Controller.
+  ctx.provide('sessions', {
+    presentation: {
+      focus: (id: string) => { presentationCalls.push({ verb: 'focus', id }) },
+      close: (id: string) => { presentationCalls.push({ verb: 'close', id }) },
+    },
+  } as never)
   // Theme registers its Appearance settings row and requires the connection
   // seam for persistence; model this bench as a remote, memory-only browser.
   ctx.provide('locale', new LocaleRuntime(ctx))
@@ -30,31 +42,49 @@ async function bench() {
 
 describe('ui-layout client apply', () => {
   it('declares its service dependencies', () => {
-    expect(inject).toEqual(['slots', 'theme', 'locale'])
+    expect(inject).toEqual(['slots', 'theme', 'locale', 'sessions'])
   })
 
-  it('provides ctx.layout and registers AppFrame into root with the three child declarations', async () => {
+  it('provides ctx.layout and registers AppFrame into root with the five child declarations', async () => {
     const { ctx, slots } = await bench()
     const fiber = ctx.plugin({ inject: [...inject], apply })
     await fiber.await()
     expect(ctx.get('layout')).toBeInstanceOf(LayoutController)
     // The one register() call occupied 'root'…
     expect(slots.entries('root')).toHaveLength(1)
-    // …and declared the three children in the ledger.
+    // …and declared the children in the ledger.
     expect(slots.spec('sidebar')).toEqual({ kind: 'single', scope: 'root' })
     expect(slots.spec('conversation')).toEqual({ kind: 'single', scope: 'session-maybe' })
     expect(slots.spec('details')).toEqual({ kind: 'single', scope: 'session' })
+    // The pane docks are session-scoped lists: the frame renders them under
+    // each visible pane's own binding, and several occupants may coexist.
+    expect(slots.spec('session.pane.right')).toEqual({ kind: 'list', scope: 'session' })
+    expect(slots.spec('session.pane.bottom')).toEqual({ kind: 'list', scope: 'session' })
   })
 
-  it('injects no business face and attaches the layout actions', async () => {
+  it('injects the presentation verbs and the split-ratio cell, and attaches the layout actions', async () => {
     const { ctx, slots } = await bench()
     const fiber = ctx.plugin({ inject: [...inject], apply })
     await fiber.await()
     const actions = {
       setSidebar: vi.fn(), setDetails: vi.fn(), toggleSidebar: vi.fn(), openDetails: vi.fn(), closeDetails: vi.fn(),
     }
-    const injected = (slots.entries('root')[0]!.inject as (actions: never) => object)(actions as never)
-    expect(injected).toEqual({})
+    const injected = (slots.entries('root')[0]!.inject as (actions: never) => {
+      presentationActions: { focus(id: string): void; close(id: string): void }
+      splitRatio: { set(value: number): void }
+      hooks: { splitRatio: { getSnapshot(): number } }
+    })(actions as never)
+
+    injected.presentationActions.focus('a')
+    injected.presentationActions.close('b')
+    expect(presentationCalls).toEqual([{ verb: 'focus', id: 'a' }, { verb: 'close', id: 'b' }])
+    // Writes clamp on the way in: an out-of-range drag cannot strand a pane.
+    expect(injected.hooks.splitRatio.getSnapshot()).toBe(0.5)
+    injected.splitRatio.set(0.95)
+    expect(injected.hooks.splitRatio.getSnapshot()).toBe(0.7)
+    injected.splitRatio.set(0.05)
+    expect(injected.hooks.splitRatio.getSnapshot()).toBe(0.3)
+
     const layout = ctx.get('layout') as LayoutController
     layout.toggleSidebar()
     expect(actions.toggleSidebar).toHaveBeenCalledOnce()
